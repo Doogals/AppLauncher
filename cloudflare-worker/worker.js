@@ -258,11 +258,27 @@ async function reclaimAndRetryActivate(body, failedData) {
   }
 }
 
+// The GitHub call is unauthenticated, so it gets 60 requests/hour per IP — and
+// Cloudflare's egress IPs are shared with every other Worker, so that quota is
+// often already gone. Calling GitHub per page view made the count vanish at
+// random. Cache the total at the edge, and when GitHub refuses, serve the last
+// good value instead of an error.
+const DL_FRESH_KEY = 'https://cache.internal/downloads/fresh';
+const DL_STALE_KEY = 'https://cache.internal/downloads/stale';
+
 async function handleDownloads() {
+  const cache = caches.default;
+  const fresh = await cache.match(DL_FRESH_KEY);
+  if (fresh) return downloadsResponse(await fresh.text());
+
   const res = await fetch('https://api.github.com/repos/Doogals/AppLauncher/releases', {
     headers: { 'User-Agent': 'tonic-tech-worker' },
   });
-  if (!res.ok) return json({ error: 'Failed to fetch' }, 500);
+  if (!res.ok) {
+    const stale = await cache.match(DL_STALE_KEY);
+    if (stale) return downloadsResponse(await stale.text());
+    return json({ error: 'Failed to fetch' }, 502);
+  }
   const releases = await res.json();
   let total = 0;
   for (const release of releases) {
@@ -270,7 +286,16 @@ async function handleDownloads() {
       if (asset.name.endsWith('.msi')) total += asset.download_count;
     }
   }
-  return new Response(JSON.stringify({ total }), {
+  const body = JSON.stringify({ total });
+  await Promise.all([
+    cache.put(DL_FRESH_KEY, new Response(body, { headers: { 'Cache-Control': 'public, max-age=600' } })),
+    cache.put(DL_STALE_KEY, new Response(body, { headers: { 'Cache-Control': 'public, max-age=2592000' } })),
+  ]);
+  return downloadsResponse(body);
+}
+
+function downloadsResponse(body) {
+  return new Response(body, {
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300', ...CORS_HEADERS },
   });
 }
