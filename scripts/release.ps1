@@ -17,7 +17,7 @@
 param(
     [string]$Version = "0.6.7",
     [string]$KeyPath = "$HOME\.tauri\applauncher.key",
-    [string]$WebsiteRepo = "C:\Users\dougb\Desktop\tonic-tech-site",
+    [string]$WebsiteRepo = "$HOME\Desktop\tonic-tech-site",
     [string]$GitHubRepo = "Doogals/AppLauncher",
     # SSL.com eSigner CodeSignTool - Authenticode signing so Windows SmartScreen
     # shows "Tonic Technologies LLC" instead of "Unknown Publisher".
