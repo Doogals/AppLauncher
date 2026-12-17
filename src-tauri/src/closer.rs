@@ -1,0 +1,383 @@
+//! Close All and Close Group.
+//!
+//! Closing is polite first: every target window gets WM_CLOSE, exactly what
+//! clicking its X does, so apps save their state and can ask about unsaved
+//! work. With `force` on, whatever is still open ~2s later has its process
+//! terminated — which also kills any "save changes?" prompt, by design.
+//!
+//! Some processes are never killed whatever the setting, and some windows are
+//! never touched at all (see PROTECTED_EXES and is_shell_window): killing
+//! explorer.exe takes the taskbar with it, and the rest are Windows itself.
+
+use crate::config::{Group, ItemType};
+
+#[derive(Debug, Clone)]
+pub struct CloseOptions {
+    pub force: bool,
+    /// 16-byte GUIDs of the virtual desktops to act on. Empty = all of them.
+    pub desktops: Vec<Vec<u8>>,
+}
+
+/// Windows processes. Their windows are left alone entirely.
+const PROTECTED_EXES: &[&str] = &[
+    "dwm.exe", "csrss.exe", "winlogon.exe", "sihost.exe", "lockapp.exe",
+    "shellexperiencehost.exe", "startmenuexperiencehost.exe", "shellhost.exe",
+    "searchhost.exe", "searchapp.exe", "searchui.exe", "textinputhost.exe",
+    "systemsettingsbroker.exe",
+];
+
+/// TakeOff itself, under its binary name and its product name.
+const TAKEOFF_EXES: &[&str] = &["applauncher.exe", "takeoff.exe"];
+
+/// Processes that host windows for many unrelated things. Their windows may
+/// be asked to close (a folder window, a Store app frame), but the process
+/// itself is never terminated.
+const NEVER_KILL_EXES: &[&str] = &["explorer.exe", "applicationframehost.exe", "conhost.exe"];
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone)]
+struct Win {
+    hwnd: usize,
+    pid: u32,
+    /// Lowercase full path of the owning exe; empty when it can't be read
+    /// (elevated apps — and WM_CLOSE can't reach those either).
+    exe_path: String,
+    /// Lowercase file name of the owning exe.
+    exe: String,
+}
+
+// ── Public API ────────────────────────────────────────────────────────────────
+
+/// Closes every app window on the chosen desktops. Returns how many closed.
+pub fn close_all(opts: &CloseOptions) -> usize {
+    #[cfg(target_os = "windows")]
+    {
+        let targets = app_windows(&opts.desktops);
+        crate::debug_log::write_debug_log(&format!(
+            "CLOSE ALL: {} windows, force={}", targets.len(), opts.force
+        ));
+        return close_windows(targets, |_| true, opts.force);
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = opts; 0 }
+}
+
+/// Closes the windows that belong to this group's items. Returns how many closed.
+///
+/// - App items: every window of that exe.
+/// - Store apps: every window with that app's AUMID.
+/// - Steam games: every window whose exe runs from the game's install folder.
+/// - Browsers, files, folders and scripts share their process with the user's
+///   other work, so only the windows TakeOff itself placed for this group are
+///   closed — and those are never force-killed.
+pub fn close_group(group: &Group, opts: &CloseOptions) -> usize {
+    #[cfg(target_os = "windows")]
+    {
+        let rules: Vec<Rule> = group.items.iter().filter_map(rule_for_item).collect();
+        let tracked = crate::launcher::windows_opened_for_group(&group.id);
+
+        let mut targets = Vec::new();
+        let mut owned_by_item = std::collections::HashSet::new();
+        for w in app_windows(&opts.desktops) {
+            if rules.iter().any(|r| r.matches(&w)) {
+                owned_by_item.insert(w.hwnd);
+                targets.push(w);
+            } else if tracked.contains(&w.hwnd) {
+                targets.push(w);
+            }
+        }
+        crate::debug_log::write_debug_log(&format!(
+            "CLOSE GROUP \"{}\": {} windows ({} by item), force={}",
+            group.name, targets.len(), owned_by_item.len(), opts.force
+        ));
+        return close_windows(targets, |w| owned_by_item.contains(&w.hwnd), opts.force);
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (group, opts); 0 }
+}
+
+/// "exe — title" of every window Close All would act on. Debug server only.
+#[cfg(debug_assertions)]
+pub fn preview_all(opts: &CloseOptions) -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        extern "system" { fn GetWindowTextW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max: i32) -> i32; }
+        return app_windows(&opts.desktops).iter().map(|w| {
+            let mut buf = [0u16; 256];
+            let n = unsafe { GetWindowTextW(w.hwnd as *mut _, buf.as_mut_ptr(), 256) };
+            format!("{} | {}", w.exe, String::from_utf16_lossy(&buf[..n.max(0) as usize]))
+        }).collect();
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = opts; vec![] }
+}
+
+// ── Matching group items to windows ──────────────────────────────────────────
+
+#[cfg(target_os = "windows")]
+enum Rule {
+    /// Exact exe path.
+    Exe(String),
+    /// Any exe inside this folder (lowercase, ends with '\').
+    Folder(String),
+    Aumid(String),
+}
+
+#[cfg(target_os = "windows")]
+impl Rule {
+    fn matches(&self, w: &Win) -> bool {
+        match self {
+            Rule::Exe(p) => !w.exe_path.is_empty() && &w.exe_path == p,
+            Rule::Folder(dir) => !w.exe_path.is_empty() && w.exe_path.starts_with(dir.as_str()),
+            Rule::Aumid(a) => crate::launcher::aumid_for_hwnd(w.hwnd)
+                .map_or(false, |got| got.eq_ignore_ascii_case(a)),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn folder_rule(dir: &std::path::Path) -> Rule {
+    let mut d = dir.to_string_lossy().to_ascii_lowercase();
+    if !d.ends_with('\\') { d.push('\\'); }
+    Rule::Folder(d)
+}
+
+#[cfg(target_os = "windows")]
+fn rule_for_item(item: &crate::config::Item) -> Option<Rule> {
+    match item.item_type {
+        ItemType::App => {
+            let path = item.path.as_ref()?;
+            let p = std::path::Path::new(path);
+            // Squirrel-installed apps (Discord, Teams classic, Slack) are
+            // launched through Update.exe, but the window belongs to an exe in
+            // a versioned subfolder next to it.
+            if p.file_name()?.to_string_lossy().eq_ignore_ascii_case("update.exe") {
+                return Some(folder_rule(p.parent()?));
+            }
+            Some(Rule::Exe(path.to_ascii_lowercase()))
+        }
+        ItemType::Uwp => item.path.clone().map(Rule::Aumid),
+        ItemType::Steam => {
+            let appid = item.value.as_ref()?;
+            crate::steam::game_install_dir(appid).map(|d| folder_rule(&d))
+        }
+        // Shared processes: handled by the tracked-window list instead.
+        ItemType::Url | ItemType::File | ItemType::Folder | ItemType::Script => None,
+    }
+}
+
+// ── Window enumeration ───────────────────────────────────────────────────────
+
+/// Top-level app windows the user would think of as "open apps", on the chosen
+/// desktops. Unlike the launcher's candidate list this includes windows on
+/// OTHER virtual desktops, which Windows hides by cloaking them.
+#[cfg(target_os = "windows")]
+fn app_windows(desktops: &[Vec<u8>]) -> Vec<Win> {
+    extern "system" {
+        fn EnumWindows(callback: unsafe extern "system" fn(*mut std::ffi::c_void, isize) -> i32, data: isize) -> i32;
+        fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe extern "system" fn cb(hwnd: *mut std::ffi::c_void, data: isize) -> i32 {
+        let list = &mut *(data as *mut Vec<usize>);
+        if IsWindowVisible(hwnd) != 0 { list.push(hwnd as usize); }
+        1
+    }
+    let mut all: Vec<usize> = Vec::new();
+    unsafe { EnumWindows(cb, &mut all as *mut _ as isize); }
+
+    let our_pid = std::process::id();
+    let mut out = Vec::new();
+    for hwnd in all {
+        if !is_user_facing(hwnd) || is_shell_window(hwnd) { continue; }
+        let pid = crate::launcher::get_hwnd_pid(hwnd);
+        if pid == 0 || pid == our_pid { continue; }
+        let exe_path = exe_path_for_pid(pid).unwrap_or_default();
+        let exe = exe_path.rsplit('\\').next().unwrap_or("").to_string();
+        if PROTECTED_EXES.contains(&exe.as_str()) { continue; }
+        // Every TakeOff, not just this process: an installed copy running
+        // beside a dev build (both are applauncher.exe) must survive too.
+        if TAKEOFF_EXES.contains(&exe.as_str()) { continue; }
+        // Explorer: folder windows only, never the desktop or taskbar.
+        if exe == "explorer.exe" && class_name(hwnd) != "CabinetWClass" { continue; }
+        if !on_selected_desktop(hwnd, desktops) { continue; }
+        out.push(Win { hwnd, pid, exe_path, exe });
+    }
+    out
+}
+
+/// A real, titled, unowned frame. Owned windows (dialogs, palettes) go away
+/// with their owner, so closing them separately would only cause noise.
+#[cfg(target_os = "windows")]
+fn is_user_facing(hwnd: usize) -> bool {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(hwnd: *mut std::ffi::c_void, attr: u32, value: *mut std::ffi::c_void, size: u32) -> i32;
+    }
+    extern "system" {
+        fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
+        fn GetWindowTextLengthW(hwnd: *mut std::ffi::c_void) -> i32;
+        fn GetWindow(hwnd: *mut std::ffi::c_void, cmd: u32) -> *mut std::ffi::c_void;
+    }
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: isize = 0x80;
+    const GW_OWNER: u32 = 4;
+    const DWMWA_CLOAKED: u32 = 14;
+    const DWM_CLOAKED_SHELL: u32 = 2;
+    unsafe {
+        if GetWindowLongPtrW(hwnd as *mut _, GWL_EXSTYLE) & WS_EX_TOOLWINDOW != 0 { return false; }
+        if !GetWindow(hwnd as *mut _, GW_OWNER).is_null() { return false; }
+        if GetWindowTextLengthW(hwnd as *mut _) == 0 { return false; }
+        // Cloaked by the shell = sitting on another virtual desktop: keep it.
+        // Cloaked any other way = an invisible helper window: skip it.
+        let mut cloaked: u32 = 0;
+        let hr = DwmGetWindowAttribute(hwnd as *mut _, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+        if hr == 0 && cloaked != 0 && cloaked != DWM_CLOAKED_SHELL { return false; }
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn class_name(hwnd: usize) -> String {
+    extern "system" {
+        fn GetClassNameW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max: i32) -> i32;
+    }
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd as *mut _, buf.as_mut_ptr(), 256) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+#[cfg(target_os = "windows")]
+fn is_shell_window(hwnd: usize) -> bool {
+    matches!(
+        class_name(hwnd).as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+/// When specific desktops are chosen, a window whose desktop can't be read
+/// (pinned to all desktops, or unreadable) does NOT count: closing something
+/// that may be on a desktop the user didn't pick is the worse mistake.
+#[cfg(target_os = "windows")]
+fn on_selected_desktop(hwnd: usize, desktops: &[Vec<u8>]) -> bool {
+    if desktops.is_empty() { return true; }
+    match crate::virtual_desktop::get_window_virtual_desktop(hwnd as *mut _) {
+        // Windows answers with the all-zero GUID for windows that belong to no
+        // particular desktop (Settings, some Explorer windows, tray-style
+        // apps). That means "unknown", never "matches": a chosen-desktops
+        // list containing zeros must not sweep them up.
+        Some(guid) if guid.iter().all(|&b| b == 0) => false,
+        Some(guid) => desktops.iter().any(|d| d == &guid),
+        None => false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn exe_path_for_pid(pid: u32) -> Option<String> {
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn QueryFullProcessImageNameW(process: *mut std::ffi::c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() { return None; }
+        let mut buf = [0u16; 1024];
+        let mut len = 1024u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if ok == 0 { return None; }
+        Some(String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase())
+    }
+}
+
+// ── Closing ──────────────────────────────────────────────────────────────────
+
+#[cfg(target_os = "windows")]
+fn window_open(hwnd: usize) -> bool {
+    extern "system" {
+        fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
+        fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { IsWindow(hwnd as *mut _) != 0 && IsWindowVisible(hwnd as *mut _) != 0 }
+}
+
+/// Sends WM_CLOSE to every target; with `force`, terminates the processes of
+/// any (that `killable` allows) still open after a grace period.
+#[cfg(target_os = "windows")]
+fn close_windows(targets: Vec<Win>, killable: impl Fn(&Win) -> bool, force: bool) -> usize {
+    use std::time::{Duration, Instant};
+    extern "system" {
+        fn PostMessageW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+    const WM_CLOSE: u32 = 0x0010;
+
+    for w in &targets {
+        unsafe { PostMessageW(w.hwnd as *mut _, WM_CLOSE, 0, 0); }
+    }
+
+    // Grace period. Without force there is nothing to do after it, but waiting
+    // keeps the "Closing windows" popup up while apps are actually closing.
+    let grace = if force { Duration::from_millis(2000) } else { Duration::from_millis(1200) };
+    let start = Instant::now();
+    while start.elapsed() < grace && targets.iter().any(|w| window_open(w.hwnd)) {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    if force {
+        let mut pids: Vec<u32> = Vec::new();
+        for w in targets.iter().filter(|w| window_open(w.hwnd) && killable(w)) {
+            for pid in kill_pids(w) {
+                if !pids.contains(&pid) { pids.push(pid); }
+            }
+        }
+        for pid in &pids {
+            terminate(*pid);
+        }
+        if !pids.is_empty() {
+            crate::debug_log::write_debug_log(&format!("CLOSE force-killed {} processes", pids.len()));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    targets.iter().filter(|w| !window_open(w.hwnd)).count()
+}
+
+/// The process(es) to terminate for a window that would not close.
+#[cfg(target_os = "windows")]
+fn kill_pids(w: &Win) -> Vec<u32> {
+    // Older Store apps live in a child CoreWindow of ApplicationFrameHost,
+    // owned by a different process: that process is the app.
+    if w.exe == "applicationframehost.exe" {
+        return crate::launcher::child_windows(w.hwnd).into_iter()
+            .map(crate::launcher::get_hwnd_pid)
+            .filter(|&p| p != 0 && p != w.pid)
+            .filter(|&p| {
+                let exe = exe_path_for_pid(p).unwrap_or_default();
+                let name = exe.rsplit('\\').next().unwrap_or("");
+                !NEVER_KILL_EXES.contains(&name) && !PROTECTED_EXES.contains(&name)
+            })
+            .collect();
+    }
+    if NEVER_KILL_EXES.contains(&w.exe.as_str()) || w.exe_path.is_empty() {
+        return vec![];
+    }
+    vec![w.pid]
+}
+
+#[cfg(target_os = "windows")]
+fn terminate(pid: u32) {
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    if pid == std::process::id() { return; }
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if h.is_null() { return; }
+        TerminateProcess(h, 1);
+        CloseHandle(h);
+    }
+}

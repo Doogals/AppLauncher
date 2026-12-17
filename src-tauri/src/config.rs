@@ -112,6 +112,15 @@ pub struct Group {
     /// in %LOCALAPPDATA% and a UI-only gate is not a gate.
     #[serde(default)]
     pub launch_at_startup: bool,
+    /// Global hotkey that closes this group's apps. None = no hotkey.
+    #[serde(default)]
+    pub close_hotkey: Option<String>,
+    /// Close Group kills apps that are still open ~2s after being asked to close.
+    #[serde(default)]
+    pub close_force: bool,
+    /// Virtual desktops (16-byte GUIDs) Close Group acts on. Empty = all.
+    #[serde(default)]
+    pub close_desktops: Vec<Vec<u8>>,
 }
 
 impl Group {
@@ -128,6 +137,9 @@ impl Group {
             detached_y: None,
             hidden: false,
             launch_at_startup: false,
+            close_hotkey: None,
+            close_force: false,
+            close_desktops: vec![],
         }
     }
 }
@@ -208,6 +220,15 @@ pub struct AppConfig {
     /// Date (YYYY-MM-DD) of the last successful ping, for the weekly gate.
     #[serde(default)]
     pub analytics_last_sent: Option<String>,
+    /// Global hotkey for Close All. None = no hotkey.
+    #[serde(default)]
+    pub close_all_hotkey: Option<String>,
+    /// Close All kills apps that are still open ~2s after being asked to close.
+    #[serde(default)]
+    pub close_all_force: bool,
+    /// Virtual desktops (16-byte GUIDs) Close All acts on. Empty = all.
+    #[serde(default)]
+    pub close_all_desktops: Vec<Vec<u8>>,
 }
 
 fn default_hotkey() -> String { "Ctrl+Alt+Space".to_string() }
@@ -233,6 +254,9 @@ impl Default for AppConfig {
             analytics_enabled: true,
             analytics_id: None,
             analytics_last_sent: None,
+            close_all_hotkey: None,
+            close_all_force: false,
+            close_all_desktops: vec![],
         }
     }
 }

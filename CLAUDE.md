@@ -140,6 +140,19 @@ removed entirely because its keyboard fallback acted on the foreground window
 rather than the target HWND, dragging *later* items to the wrong desktop. Do not
 re-add a foreground-based fix.
 
+**Placement: every placer holds a Watch (`launcher.rs`).** The "take any new
+window" fallbacks used to grab a slow EARLIER item's window and move it to the
+wrong spot — the classic case being a splash-screen app (Outlook, OneNote): the
+splash got placed, and the real window that replaced it was stolen by the next
+item. Now each placer registers what it is waiting for (pid / exe / AUMID) and
+the fallbacks skip any window matching another live watch. After placing,
+`settle_after_splash` keeps following the item for up to 40s and moves the
+placement onto the real window when a borderless splash is replaced. File items
+get their handler app (`AssocQueryStringW`) as an exe hint, Store apps their
+AUMID; slow apps are watched in the background for ~60s in total. Reproduced
+and verified with fake slow/splash apps through the debug server
+(`POST /state` sets an in-memory config, never saved).
+
 **Window positioning** uses physical pixels (from `GetWindowRect`) for storage, but `WebviewWindow` creation uses logical pixels (divide by DPI). The layout editor converts on save.
 
 ### Capabilities
@@ -247,6 +260,32 @@ Never ship a build whose toggle points at a policy that is not live.**
 - `launch_x/y/width/height`: saved window position in physical pixels
 - `run_as_admin`: uses `ShellExecuteExW` with "runas" verb
 - `run_in_terminal`: script items — run via cmd/powershell vs open in default app
+
+## Close All / Close Group (`closer.rs`)
+
+Free features, configured in ONE table on the Settings tab ("Closing apps"):
+an "All apps" row plus a row per visible group — deliberately not on the Group
+tab. Each row has its own user-recorded hotkey (none by default), a Force kill
+box and a desktops dropdown (empty list = all desktops), and saves on change.
+Also on the widget / group right-click menus. A "Closing…" popup
+(`launch-overlay.html?mode=close`, window `close-overlay`) shows while it runs.
+
+- **Polite first:** WM_CLOSE to every target; Force kill terminates whatever is
+  still open ~2s later. `explorer.exe`, `applicationframehost.exe` and
+  `conhost.exe` are never killed, and Windows' own processes are never touched.
+- **Close Group matching:** App → exact exe path (Squirrel `Update.exe` → any
+  exe in its folder), Store → AUMID, Steam → exe inside the game's install dir.
+  Browsers, files, folders and scripts share processes with unrelated work, so
+  only windows TakeOff itself placed for the group are closed (in-memory, lost
+  on restart, and only items with a saved position) — never force-killed.
+- **Desktop filter:** with specific desktops chosen, a window whose desktop
+  can't be read (pinned ones) is NOT closed.
+- **Hotkeys:** `register_hotkeys` unregisters all and re-registers show/hide,
+  Close All and each visible group's key; called at startup and on every
+  change. `update_hotkey_setting` rejects a key used elsewhere in TakeOff, and
+  rolls back if Windows refuses it (another program owns it).
+- Group close fields are preserved by `save_group` like the other
+  editor-external fields; they're set via `set_group_close_settings`.
 
 ## Capture Current (`capture.rs`, `src/capture.html`)
 

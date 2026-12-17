@@ -24,6 +24,11 @@ pub fn start(app: tauri::AppHandle) {
             .route("/log",                    get(get_log))
             .route("/windows",                get(get_windows))
             .route("/close_group/:group_id",  post(close_group_windows))
+            .route("/state",                  post(set_state))
+            .route("/close/:group_id",        post(do_close_group))
+            .route("/close_all",              post(do_close_all))
+            .route("/close_all_preview",      get(close_all_preview))
+            .route("/settings",               post(do_settings))
             .with_state(state);
 
         match tokio::net::TcpListener::bind("127.0.0.1:7891").await {
@@ -40,6 +45,44 @@ pub fn start(app: tauri::AppHandle) {
 async fn get_state(State(app): State<AppHandle>) -> impl IntoResponse {
     let config = app.state::<crate::AppState>().0.lock().unwrap_or_else(|e| e.into_inner()).clone();
     Json(config)
+}
+
+// POST /state — replace the IN-MEMORY config only (never saved), so tests can
+// use throwaway groups without touching the user's config.json.
+async fn set_state(State(app): State<AppHandle>, Json(config): Json<crate::config::AppConfig>) -> impl IntoResponse {
+    *app.state::<crate::AppState>().0.lock().unwrap_or_else(|e| e.into_inner()) = config;
+    crate::register_hotkeys(&app);
+    Json(serde_json::json!({ "ok": true }))
+}
+
+// POST /settings — open the App Settings window.
+async fn do_settings(State(app): State<AppHandle>) -> impl IntoResponse {
+    crate::open_settings_window((*app).clone());
+    Json(serde_json::json!({ "ok": true }))
+}
+
+// POST /close/:group_id — Close Group with the group's saved settings.
+async fn do_close_group(State(app): State<AppHandle>, Path(group_id): Path<String>) -> impl IntoResponse {
+    match crate::run_close((*app).clone(), Some(group_id)).await {
+        Ok(n) => Json(serde_json::json!({ "closed": n })),
+        Err(e) => Json(serde_json::json!({ "error": e })),
+    }
+}
+
+// POST /close_all — Close All with the saved settings. Closes real windows!
+async fn do_close_all(State(app): State<AppHandle>) -> impl IntoResponse {
+    match crate::run_close((*app).clone(), None).await {
+        Ok(n) => Json(serde_json::json!({ "closed": n })),
+        Err(e) => Json(serde_json::json!({ "error": e })),
+    }
+}
+
+// GET /close_all_preview — what Close All would close, without closing anything.
+async fn close_all_preview(State(app): State<AppHandle>) -> impl IntoResponse {
+    let config = app.state::<crate::AppState>().0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let opts = crate::closer::CloseOptions { force: config.close_all_force, desktops: config.close_all_desktops };
+    let list = tokio::task::spawn_blocking(move || crate::closer::preview_all(&opts)).await.unwrap_or_default();
+    Json(list)
 }
 
 // POST /launch/:group_id

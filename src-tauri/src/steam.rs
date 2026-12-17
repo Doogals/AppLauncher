@@ -382,3 +382,32 @@ mod tests {
         assert!(load_icon_base64("Z:\\definitely\\not\\steam", "730").is_none());
     }
 }
+
+/// Install folder of a Steam game (`steamapps\common\<installdir>`), searching
+/// every Steam library, not just the one inside the Steam folder. Used by
+/// Close Group to recognise the game's windows: a game's exe name is not known
+/// in advance, but it always runs from inside this folder.
+pub fn game_install_dir(appid: &str) -> Option<std::path::PathBuf> {
+    let steam = std::path::PathBuf::from(get_steam_path()?);
+    let mut libraries = vec![steam.clone()];
+    if let Ok(vdf) = std::fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")) {
+        for line in vdf.lines() {
+            let parts: Vec<&str> = line.split('"').filter(|p| !p.trim().is_empty()).collect();
+            if parts.len() == 2 && parts[0] == "path" {
+                libraries.push(std::path::PathBuf::from(parts[1].replace("\\\\", "\\")));
+            }
+        }
+    }
+    for lib in libraries {
+        let steamapps = lib.join("steamapps");
+        let manifest = steamapps.join(format!("appmanifest_{}.acf", appid));
+        let Ok(content) = std::fs::read_to_string(&manifest) else { continue };
+        for line in content.lines() {
+            let parts: Vec<&str> = line.split('"').filter(|p| !p.trim().is_empty()).collect();
+            if parts.len() == 2 && parts[0].eq_ignore_ascii_case("installdir") {
+                return Some(steamapps.join("common").join(parts[1]));
+            }
+        }
+    }
+    None
+}

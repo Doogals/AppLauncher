@@ -58,6 +58,101 @@ fn try_claim_hwnd(hwnd: usize) -> bool {
     claimed_hwnds().lock().unwrap().insert(hwnd)
 }
 
+// ── Watches: which item is still waiting for which window ────────────────────
+//
+// THE PLACEMENT MIX-UP BUG. Items with no PID/exe hint (Store apps, files,
+// folders) fall back to "take any new window". When an EARLIER item was slow —
+// its window appeared only after the next item had launched — that fallback
+// grabbed the slow app's window and moved it to the later item's spot.
+//
+// Every placer now registers a Watch describing what it is waiting for, and
+// holds it until it has finished (including the splash-screen settle below).
+// The any-new fallbacks skip any window that matches ANOTHER live watch, so a
+// window can only ever be taken by the item it actually belongs to.
+#[derive(Clone)]
+struct Watch {
+    id: u64,
+    pid: Option<u32>,
+    exe: Option<String>,
+    aumid: Option<String>,
+}
+
+static WATCH_ID: AtomicU64 = AtomicU64::new(1);
+static WATCHES: OnceLock<Mutex<Vec<Watch>>> = OnceLock::new();
+
+fn watches() -> &'static Mutex<Vec<Watch>> {
+    WATCHES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Removes its watch when dropped, so an early return can never leave a stale
+/// watch blocking windows forever.
+struct WatchGuard(u64);
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        watches().lock().unwrap().retain(|w| w.id != self.0);
+    }
+}
+
+fn add_watch(pid: Option<u32>, exe: Option<String>, aumid: Option<String>) -> WatchGuard {
+    let id = WATCH_ID.fetch_add(1, Ordering::SeqCst);
+    watches().lock().unwrap().push(Watch { id, pid, exe, aumid });
+    WatchGuard(id)
+}
+
+/// Lets the splash settle widen what a watch follows (e.g. the exe of the
+/// window actually found, for items that launched with no hint at all).
+fn update_watch_exe(id: u64, exe: Option<String>) {
+    if let Some(w) = watches().lock().unwrap().iter_mut().find(|w| w.id == id) {
+        if w.exe.is_none() { w.exe = exe; }
+    }
+}
+
+/// True when `h` matches what some OTHER live watch is waiting for.
+#[cfg(target_os = "windows")]
+fn belongs_to_other_watch(h: usize, my_id: u64) -> bool {
+    let others: Vec<Watch> = watches().lock().unwrap().iter()
+        .filter(|w| w.id != my_id).cloned().collect();
+    if others.is_empty() { return false; }
+    let pid = get_hwnd_pid(h);
+    let exe = if others.iter().any(|w| w.exe.is_some()) { get_hwnd_exe(h) } else { None };
+    let aumid = if others.iter().any(|w| w.aumid.is_some()) { aumid_for_hwnd(h) } else { None };
+    others.iter().any(|w| {
+        w.pid.map_or(false, |p| p == pid)
+            || (w.exe.is_some() && w.exe == exe)
+            || (w.aumid.is_some() && aumid.as_deref().map(|a| a.eq_ignore_ascii_case(w.aumid.as_deref().unwrap())).unwrap_or(false))
+    })
+}
+
+// ── Windows TakeOff opened, per group (used by Close Group) ──────────────────
+//
+// Browsers and Explorer are shared with the user's other work, so Close Group
+// may only close the windows TakeOff itself placed for that group. Recorded
+// whenever a placer settles on a window. In-memory only: forgotten on restart.
+static CURRENT_LAUNCH_GROUP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static GROUP_WINDOWS: OnceLock<Mutex<HashMap<String, Vec<usize>>>> = OnceLock::new();
+
+fn current_launch_group() -> &'static Mutex<Option<String>> {
+    CURRENT_LAUNCH_GROUP.get_or_init(|| Mutex::new(None))
+}
+
+fn group_windows() -> &'static Mutex<HashMap<String, Vec<usize>>> {
+    GROUP_WINDOWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_group_window(group: &Option<String>, hwnd: usize) {
+    if let Some(g) = group {
+        let mut map = group_windows().lock().unwrap();
+        let list = map.entry(g.clone()).or_default();
+        if !list.contains(&hwnd) { list.push(hwnd); }
+    }
+}
+
+/// Windows TakeOff placed for this group during this run of the app.
+pub(crate) fn windows_opened_for_group(group_id: &str) -> Vec<usize> {
+    group_windows().lock().unwrap().get(group_id).cloned().unwrap_or_default()
+}
+
 // ── Snapshot-based window positioning (Windows only) ─────────────────────────
 //
 // Snapshot all visible HWNDs before launch, then poll for any new HWND that
@@ -285,7 +380,7 @@ fn aumid_for_pid(pid: u32) -> Option<String> {
 
 /// Child windows of `hwnd`, direct and nested.
 #[cfg(target_os = "windows")]
-fn child_windows(hwnd_usize: usize) -> Vec<usize> {
+pub(crate) fn child_windows(hwnd_usize: usize) -> Vec<usize> {
     extern "system" {
         fn EnumChildWindows(
             parent: *mut std::ffi::c_void,
@@ -459,6 +554,8 @@ fn poll_for_new_window(
     before: &std::collections::HashSet<usize>,
     preferred_pid: Option<u32>,
     preferred_exe: Option<&str>,
+    preferred_aumid: Option<&str>,
+    watch_id: u64,
     fg_before: usize,
     polls: usize,
     allow_any_new: bool,
@@ -527,6 +624,21 @@ fn poll_for_new_window(
                     if let Some(h) = take(h, "exe match", i) { return Some(h); }
                 }
             }
+            // Tier 2.5: Store app identity. Gives packaged apps a real match
+            // instead of relying on "any new window".
+            if let Some(aumid) = preferred_aumid {
+                let matches: Vec<usize> = new_hwnds.iter().copied().filter(|&h| {
+                    aumid_for_hwnd(h).map_or(false, |a| a.eq_ignore_ascii_case(aumid))
+                }).collect();
+                if let Some(h) = pick_best(&matches) {
+                    if let Some(h) = take(h, "AUMID match", i) { return Some(h); }
+                }
+            }
+            // Everything below is a guess, so it must never take a window that
+            // another item in flight is waiting for (see Watch).
+            let unowned: Vec<usize> = new_hwnds.iter().copied()
+                .filter(|&h| !belongs_to_other_watch(h, watch_id))
+                .collect();
             // Tier 3: any new window — only when the caller allows it.
             // Disabled entirely for the Phase 2 background pass: by the time that
             // runs the next item has already launched, so "any new window" is
@@ -537,25 +649,32 @@ fn poll_for_new_window(
             // transient window doesn't get grabbed on the very first poll.
             // Items with hints that haven't matched yet: last poll only (true last resort).
             if allow_any_new {
-                let tier3_ready = if preferred_pid.is_none() && preferred_exe.is_none() {
+                let tier3_ready = if preferred_pid.is_none() && preferred_exe.is_none() && preferred_aumid.is_none() {
                     i >= 2
+                } else if preferred_pid.is_none() && preferred_exe.is_none() {
+                    // AUMID only: give the identity match 3s before guessing, in
+                    // case an app's window reports a different AUMID.
+                    i >= 10
                 } else {
                     i == polls - 1
                 };
                 if tier3_ready {
-                    if let Some(h) = pick_best(&new_hwnds) {
+                    if let Some(h) = pick_best(&unowned) {
                         if let Some(h) = take(h, "any-new fallback", i) { return Some(h); }
                     }
                 }
             }
         }
         // Tier 4: no new window appeared, but the foreground changed to a window that was
-        // already open before launch — open::that focused an existing instance rather than
-        // creating a new one. Only fires for File/Folder items (no PID/exe hint), starting
-        // at poll ≥ 1 (≥600ms) so any transient launcher-window focus has settled.
-        if allow_any_new && preferred_pid.is_none() && preferred_exe.is_none() && fg_before != 0 && i >= 1 {
+        // already open before launch — the shell focused an existing instance rather than
+        // creating a new one. Only for shell-launched items (no spawned PID), starting
+        // at poll ≥ 1 (≥600ms) so any transient launcher-window focus has settled. With
+        // an exe hint (a file's handler app) the focused window must be that app's.
+        if allow_any_new && preferred_pid.is_none() && fg_before != 0 && i >= 1 {
             let fg_now = get_foreground_hwnd();
-            if fg_now != fg_before && fg_now != 0 && before.contains(&fg_now) && is_real_app_window(fg_now) {
+            if fg_now != fg_before && fg_now != 0 && before.contains(&fg_now) && is_real_app_window(fg_now)
+                && !is_claimed(fg_now) && !belongs_to_other_watch(fg_now, watch_id)
+                && (preferred_exe.is_none() || get_hwnd_exe(fg_now).as_deref() == preferred_exe) {
                 if let Some(h) = take(fg_now, "already-open foreground fallback", i) { return Some(h); }
             }
         }
@@ -575,7 +694,7 @@ fn poll_for_new_window(
 // desktop. `_virtual_desktop` is retained on the signature so the corrective
 // step can be reintroduced later without touching every call site.
 #[cfg(target_os = "windows")]
-fn apply_window_placement(found: usize, x: i32, y: i32, w: Option<u32>, h: Option<u32>, _virtual_desktop: Option<Vec<u8>>) {
+fn apply_window_placement(found: usize, x: i32, y: i32, w: Option<u32>, h: Option<u32>, _virtual_desktop: Option<Vec<u8>>) -> usize {
     use std::thread;
     use std::time::Duration;
 
@@ -621,6 +740,130 @@ fn apply_window_placement(found: usize, x: i32, y: i32, w: Option<u32>, h: Optio
             place_window(target as *mut _, x, y, w, h);
         }
     });
+    target
+}
+
+// Lowercase exe name of the app Windows opens this file with — the file itself
+// for programs. None when unknown, or when it is a shared host that would match
+// unrelated windows.
+#[cfg(target_os = "windows")]
+fn handler_exe_for(path: &str) -> Option<String> {
+    let p = std::path::Path::new(path);
+    let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
+    if ext == "exe" {
+        return p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
+    }
+    if matches!(ext.as_str(), "lnk" | "url" | "bat" | "cmd" | "ps1" | "vbs") {
+        return None; // shortcuts and scripts: the window comes from something else
+    }
+    #[link(name = "shlwapi")]
+    extern "system" {
+        fn AssocQueryStringW(flags: u32, str: u32, assoc: *const u16, extra: *const u16, out: *mut u16, out_len: *mut u32) -> i32;
+    }
+    const ASSOCSTR_EXECUTABLE: u32 = 2;
+    let dotted: Vec<u16> = format!(".{}", ext).encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let hr = unsafe { AssocQueryStringW(0, ASSOCSTR_EXECUTABLE, dotted.as_ptr(), std::ptr::null(), buf.as_mut_ptr(), &mut len) };
+    if hr != 0 { return None; }
+    let full = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
+    let exe = std::path::Path::new(&full).file_name()?.to_string_lossy().to_ascii_lowercase();
+    if is_shared_host(&exe) || exe == "rundll32.exe" || exe == "openwith.exe" { None } else { Some(exe) }
+}
+
+// A borderless popup with no title bar: the shape of a splash screen
+// (Outlook, OneNote, Office in general, many games and launchers).
+#[cfg(target_os = "windows")]
+fn looks_like_splash(hwnd: usize) -> bool {
+    extern "system" { fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize; }
+    const GWL_STYLE: i32 = -16;
+    const WS_CAPTION: isize = 0x00C0_0000;
+    let style = unsafe { GetWindowLongPtrW(hwnd as *mut _, GWL_STYLE) };
+    style & WS_CAPTION != WS_CAPTION
+}
+
+#[cfg(target_os = "windows")]
+fn window_alive(hwnd: usize) -> bool {
+    extern "system" {
+        fn IsWindow(hwnd: *mut std::ffi::c_void) -> i32;
+        fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe { IsWindow(hwnd as *mut _) != 0 && IsWindowVisible(hwnd as *mut _) != 0 }
+}
+
+// Processes that host windows for many unrelated things: following "the same
+// exe" through them would wander off to some other window.
+#[cfg(target_os = "windows")]
+fn is_shared_host(exe: &str) -> bool {
+    matches!(exe, "explorer.exe" | "applicationframehost.exe" | "conhost.exe" | "windowsterminal.exe")
+}
+
+// SPLASH SCREENS. Outlook, OneNote and friends show a small splash window
+// first; the real window replaces it a few seconds later. The placer used to
+// find the splash, position it, and consider the job done — so the real window
+// opened wherever the app liked, and worse, it was an unclaimed new window that
+// the NEXT item's any-new fallback could grab.
+//
+// After placing, keep following the item: if the placed window disappears, or
+// it is a borderless splash and a proper titled window from the same app shows
+// up, move the placement onto that window. The item's Watch is held for the
+// whole time, so no other item can take the real window in the meantime.
+#[cfg(target_os = "windows")]
+fn settle_after_splash(
+    mut placed: usize,
+    before: &std::collections::HashSet<usize>,
+    pid: Option<u32>,
+    exe: Option<String>,
+    aumid: Option<String>,
+    group: &Option<String>,
+    x: i32, y: i32, w: Option<u32>, h: Option<u32>,
+    virtual_desktop: Option<Vec<u8>>,
+) {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    // A titled window that is still there after 6s is the real thing. A
+    // splash-shaped one gets 40s for its successor (Outlook can take 20s+ cold).
+    let quiet = Duration::from_secs(6);
+    let limit = Duration::from_secs(40);
+
+    let matches_item = |c: usize| -> bool {
+        pid.map_or(false, |p| get_hwnd_pid(c) == p)
+            || (exe.is_some() && get_hwnd_exe(c) == exe)
+            || aumid.as_deref().map_or(false, |a| {
+                aumid_for_hwnd(c).map_or(false, |got| got.eq_ignore_ascii_case(a))
+            })
+    };
+
+    while start.elapsed() < limit && !check_abort() {
+        let alive = window_alive(placed);
+        let splash = alive && looks_like_splash(placed);
+        if alive && !splash && start.elapsed() >= quiet {
+            break;
+        }
+        if !alive || splash {
+            let candidates: Vec<usize> = enumerate_candidate_windows().into_iter()
+                .filter(|&c| c != placed && !before.contains(&c) && !is_claimed(c) && matches_item(c))
+                .collect();
+            let titled: Vec<usize> = candidates.iter().copied().filter(|&c| !looks_like_splash(c)).collect();
+            // A titled successor always wins. If the splash closed and only
+            // borderless windows are left, the app is simply frameless (Discord,
+            // Spotify): take one of those.
+            let pick = pick_best(&titled).or_else(|| if !alive { pick_best(&candidates) } else { None });
+            if let Some(next) = pick {
+                if try_claim_hwnd(next) {
+                    crate::debug_log::write_debug_log(&format!(
+                        "LAUNCH splash 0x{:X} -> real window 0x{:X} after {}ms",
+                        placed, next, start.elapsed().as_millis()
+                    ));
+                    placed = apply_window_placement(next, x, y, w, h, virtual_desktop.clone());
+                    record_group_window(group, placed);
+                    if !looks_like_splash(placed) { break; }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
 }
 
 // Phase 1 runs synchronously on the caller's thread, blocking until the window appears.
@@ -628,40 +871,65 @@ fn apply_window_placement(found: usize, x: i32, y: i32, w: Option<u32>, h: Optio
 // until the current item's window has been found. Fast apps exit at poll=0 (~300ms).
 // Cold-start Windows Terminal takes 5-6s — with 50 polls × 300ms = 15s ceiling, even
 // slow apps are confirmed before we switch away for the next item.
-// Phase 2 is a background safety net for apps that somehow exceed the 15s ceiling.
+// Phase 2 is a background safety net for slower apps, up to ~60s in total.
+// Both phases hold the item's Watch, and so does the splash settle that follows.
 #[cfg(target_os = "windows")]
 fn position_window_by_snapshot(
     before: std::collections::HashSet<usize>,
     preferred_pid: Option<u32>,
     preferred_exe: Option<String>,
+    preferred_aumid: Option<String>,
     fg_before: usize,
     x: i32, y: i32, w: Option<u32>, h: Option<u32>,
     virtual_desktop: Option<Vec<u8>>,
 ) {
     use std::thread;
 
+    let watch = add_watch(preferred_pid, preferred_exe.clone(), preferred_aumid.clone());
+    let group = current_launch_group().lock().unwrap().clone();
+    let has_hint = preferred_pid.is_some() || preferred_exe.is_some() || preferred_aumid.is_some();
+
     // --- Phase 1: synchronous — wait for launch confirmation ---
-    // Items with no PID/exe hint (File/Folder/Script-open) rely on tier-3 any-new,
+    // Items with no hint (File/Folder/Script-open) rely on tier-3 any-new,
     // which fires at poll ≥ 2 (600ms). If nothing appears by poll 10 (3s) the file
     // likely opened inside an existing app window (e.g. tabbed Notepad) — bail early.
-    // Items with a hint (App/Script-run) keep 50 polls (15s) for slow cold-start apps.
-    let phase1_polls = if preferred_pid.is_none() && preferred_exe.is_none() { 10 } else { 50 };
-    if let Some(found) = poll_for_new_window(&before, preferred_pid, preferred_exe.as_deref(), fg_before, phase1_polls, true) {
-        apply_window_placement(found, x, y, w, h, virtual_desktop);
+    // Items with a hint (App/Script-run/Store) keep 50 polls (15s) for slow cold-start apps.
+    // Shell-launched items with only an exe hint (a file's handler app) also get
+    // the short wait: the file may open as a tab in a window that already exists,
+    // and holding up the whole launch 15s for that would be worse. If their app is
+    // just slow, phase 2 still places it in the background.
+    let phase1_polls = if preferred_pid.is_some() || preferred_aumid.is_some() { 50 } else { 10 };
+    if let Some(found) = poll_for_new_window(&before, preferred_pid, preferred_exe.as_deref(), preferred_aumid.as_deref(), watch.0, fg_before, phase1_polls, true) {
+        let placed = apply_window_placement(found, x, y, w, h, virtual_desktop.clone());
+        record_group_window(&group, placed);
+        // Hint-less items: follow the exe of the window that was found, so a
+        // splash -> real window handover can still be recognised.
+        let mut exe = preferred_exe.clone();
+        if !has_hint {
+            exe = get_hwnd_exe(placed).filter(|e| !is_shared_host(e));
+            update_watch_exe(watch.0, exe.clone());
+        }
+        thread::spawn(move || {
+            let _watch = watch;
+            settle_after_splash(placed, &before, preferred_pid, exe, preferred_aumid, &group, x, y, w, h, virtual_desktop);
+        });
         return;
     }
 
     // --- Phase 2: background fallback for slow apps ---
-    // Only useful for items with a PID/exe hint, and ONLY via a real PID/exe match
-    // (allow_any_new = false). By the time this thread runs the next item has already
-    // launched, so an any-new match here would almost always grab THAT item's window
-    // and drag it to this item's coordinates.
-    if preferred_pid.is_none() && preferred_exe.is_none() {
+    // Only for items with a hint, and ONLY via a real match (allow_any_new = false).
+    // By the time this thread runs the next item has already launched, so an
+    // any-new match here would almost always grab THAT item's window.
+    if !has_hint {
         return;
     }
     thread::spawn(move || {
-        if let Some(found) = poll_for_new_window(&before, preferred_pid, preferred_exe.as_deref(), fg_before, 15, false) {
-            apply_window_placement(found, x, y, w, h, virtual_desktop);
+        let _watch = &watch;
+        // 150 × 300ms = 45s more, ~60s in total with phase 1.
+        if let Some(found) = poll_for_new_window(&before, preferred_pid, preferred_exe.as_deref(), preferred_aumid.as_deref(), watch.0, fg_before, 150, false) {
+            let placed = apply_window_placement(found, x, y, w, h, virtual_desktop.clone());
+            record_group_window(&group, placed);
+            settle_after_splash(placed, &before, preferred_pid, preferred_exe, preferred_aumid, &group, x, y, w, h, virtual_desktop);
         }
     });
 }
@@ -1136,6 +1404,7 @@ fn launch_group_inner(group_id: &str, config: &AppConfig, app: Option<tauri::App
     // match on this one.
     #[cfg(target_os = "windows")]
     clear_claimed_hwnds();
+    *current_launch_group().lock().unwrap() = Some(group_id.to_string());
 
     // Read current desktop once and track it manually throughout the launch sequence.
     // Re-reading from the registry mid-sequence returns stale data — the registry lags
@@ -1500,7 +1769,7 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
                     let exe = std::path::Path::new(path)
                         .file_name().and_then(|n| n.to_str())
                         .map(|s| s.to_ascii_lowercase());
-                    position_window_by_snapshot(before, None, exe, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                    position_window_by_snapshot(before, None, exe, None, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
                 }
                 return Ok(());
             }
@@ -1605,7 +1874,7 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
                 let exe = std::path::Path::new(path)
                     .file_name().and_then(|n| n.to_str())
                     .map(|s| s.to_ascii_lowercase());
-                position_window_by_snapshot(before, Some(child.id()), exe, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                position_window_by_snapshot(before, Some(child.id()), exe, None, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
             }
         }
         ItemType::Uwp => {
@@ -1625,7 +1894,7 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
                 let fg_before = if item.launch_x.is_some() { get_foreground_hwnd() } else { 0 };
                 shell_execute_open(&uri)?;
                 if let (Some(before), Some(x), Some(y)) = (before, item.launch_x, item.launch_y) {
-                    position_window_by_snapshot(before, None, None, fg_before, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                    position_window_by_snapshot(before, None, None, Some(aumid.clone()), fg_before, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
                 }
             }
             #[cfg(not(target_os = "windows"))]
@@ -1642,7 +1911,11 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
             open::that(path).map_err(|e| format!("Failed to open '{}': {}", path, e))?;
             #[cfg(target_os = "windows")]
             if let (Some(before), Some(x), Some(y)) = (before, item.launch_x, item.launch_y) {
-                position_window_by_snapshot(before, None, None, fg_before, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                // Files: the app that opens them, so a slow app can still be
+                // recognised (and placed) after the short wait. Folders stay
+                // hint-less: Explorer hosts every folder window and the desktop.
+                let handler = if item.item_type == ItemType::File { handler_exe_for(path) } else { None };
+                position_window_by_snapshot(before, None, handler, None, fg_before, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
             }
         }
         ItemType::Url => {
@@ -1676,7 +1949,7 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
                         let exe = std::path::Path::new(bp)
                             .file_name().and_then(|n| n.to_str())
                             .map(|s| s.to_ascii_lowercase());
-                        position_window_by_snapshot(before, Some(child.id()), exe, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                        position_window_by_snapshot(before, Some(child.id()), exe, None, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
                         // Positioning is synchronous (Phase 1), so the new window
                         // exists and holds focus — the remaining URLs land in it as tabs.
                         open_extra_tabs(bp, extra_urls);
@@ -1717,7 +1990,7 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
                             .file_name().and_then(|n| n.to_str())
                             .map(|s| s.to_ascii_lowercase());
                         if let (Some(x), Some(y)) = (item.launch_x, item.launch_y) {
-                            position_window_by_snapshot(before, Some(child.id()), exe, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                            position_window_by_snapshot(before, Some(child.id()), exe, None, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
                         }
                         open_extra_tabs(bp, extra_urls);
                         return Ok(());
@@ -1742,7 +2015,7 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
                 open::that(path).map_err(|e| format!("Failed to open script '{}': {}", path, e))?;
                 #[cfg(target_os = "windows")]
                 if let (Some(before), Some(x), Some(y)) = (before, item.launch_x, item.launch_y) {
-                    position_window_by_snapshot(before, None, None, fg_before, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                    position_window_by_snapshot(before, None, None, None, fg_before, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
                 }
                 return Ok(());
             }
@@ -1792,7 +2065,7 @@ pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<()
                 } else {
                     Some("cmd.exe".to_string())
                 };
-                position_window_by_snapshot(before, Some(child.id()), launcher_exe, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
+                position_window_by_snapshot(before, Some(child.id()), launcher_exe, None, 0, x, y, item.launch_width, item.launch_height, item.launch_virtual_desktop.clone());
             }
         }
         ItemType::Steam => {

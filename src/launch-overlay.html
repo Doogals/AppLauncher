@@ -82,8 +82,16 @@
     import { invoke } from '@tauri-apps/api/core';
     import { listen } from '@tauri-apps/api/event';
 
-    const raw = new URLSearchParams(location.search).get('label');
-    if (raw) document.getElementById('label').textContent = 'Launching ' + raw + '…';
+    const params = new URLSearchParams(location.search);
+    const raw = params.get('label');
+    if (params.get('mode') === 'close') {
+      // Close All / Close Group: same popup, no abort (closing is quick and
+      // half-stopping it would only leave a mess).
+      document.getElementById('label').textContent = raw ? 'Closing ' + raw + '…' : 'Closing windows…';
+      document.getElementById('abort-btn').style.display = 'none';
+    } else if (raw) {
+      document.getElementById('label').textContent = 'Launching ' + raw + '…';
+    }
 
     // Match the widget's saved color
     invoke('get_config').then(config => {

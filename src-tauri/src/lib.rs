@@ -8,6 +8,7 @@ mod capture;
 mod browsers;
 mod icons;
 mod steam;
+pub(crate) mod closer;
 pub(crate) mod virtual_desktop;
 mod debug_log;
 #[cfg(debug_assertions)]
@@ -134,6 +135,10 @@ fn save_group(group: Group, state: State<AppState>, app: tauri::AppHandle) -> Re
         // by the editor's save payload. Omitting it here would clear the flag
         // on every save — the same failure mode that reverted group colours.
         updated.launch_at_startup = config.groups[pos].launch_at_startup;
+        // Set by set_group_close_settings, never sent by the editor's save.
+        updated.close_hotkey   = config.groups[pos].close_hotkey.clone();
+        updated.close_force    = config.groups[pos].close_force;
+        updated.close_desktops = config.groups[pos].close_desktops.clone();
         config.groups[pos] = updated;
     } else {
         if config.groups.len() >= limit {
@@ -170,6 +175,7 @@ fn delete_group(group_id: String, state: State<AppState>, app: tauri::AppHandle)
     if let Some(win) = app.get_webview_window(&detached_group_label(&group_id)) {
         let _ = win.destroy();
     }
+    register_hotkeys(&app);
     let _ = app.emit("groups-updated", ());
     Ok(())
 }
@@ -253,9 +259,251 @@ async fn launch_group(group_id: String, app: tauri::AppHandle) -> Result<(), Str
     result
 }
 
+/// Opens (or focuses) the App Settings window. Used by the widget menu and
+/// the debug server.
+pub(crate) fn open_settings_window(app2: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+                        if let Some(existing) = app2.get_webview_window("config") {
+                            let _ = existing.set_focus();
+                        } else {
+                            let _ = tauri::WebviewWindowBuilder::new(
+                                &app2,
+                                "config",
+                                tauri::WebviewUrl::App("config.html?tab=settings".into()),
+                            )
+                            .title("App Settings")
+                            // Same 2x width / 1.25x height as the group editor —
+                            // it is the same config.html, so a different width
+                            // would be undone by fitWindow() on first render.
+                            .inner_size(840.0, 575.0)
+                            .disable_drag_drop_handler()   // see open_config_window_inner
+                            .center()
+                            .decorations(true)
+                            .resizable(false)
+                            // Same reasoning as open_config_window_inner: this
+                            // is the same config.html and would otherwise sit
+                            // above whatever the user clicks next.
+                            .always_on_top(false)
+                            .focused(true)
+                            .build();
+                        }
+    });
+}
+
 #[tauri::command]
 fn abort_launch() {
     launcher::request_abort();
+}
+
+// ── Close All / Close Group ──────────────────────────────────────────────────
+
+/// Ignores a second hotkey press while a close is still running; two closes at
+/// once would only fight over the same windows and the same popup.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs Close All (`group_id` None) or Close Group with the saved settings,
+/// showing the "Closing" popup while it works. Shared by the commands, the
+/// hotkeys and the right-click menus.
+pub(crate) async fn run_close(app: tauri::AppHandle, group_id: Option<String>) -> Result<usize, String> {
+    use std::sync::atomic::Ordering;
+    if CLOSING.swap(true, Ordering::SeqCst) { return Ok(0); }
+
+    let config = app.state::<AppState>().0.lock().unwrap().clone();
+    let (label, group, opts) = match &group_id {
+        None => (
+            String::new(),
+            None,
+            closer::CloseOptions { force: config.close_all_force, desktops: config.close_all_desktops.clone() },
+        ),
+        Some(id) => match config.groups.iter().find(|g| &g.id == id) {
+            Some(g) => (
+                format!("{} {}", g.icon, g.name),
+                Some(g.clone()),
+                closer::CloseOptions { force: g.close_force, desktops: g.close_desktops.clone() },
+            ),
+            None => {
+                CLOSING.store(false, Ordering::SeqCst);
+                return Err("That group no longer exists.".into());
+            }
+        },
+    };
+
+    let url = format!("launch-overlay.html?mode=close&label={}", percent_encode(&label));
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(old) = app2.get_webview_window("close-overlay") { let _ = old.close(); }
+        let _ = tauri::WebviewWindowBuilder::new(&app2, "close-overlay", tauri::WebviewUrl::App(url.into()))
+            .title("")
+            .inner_size(320.0, 84.0)
+            .center()
+            .decorations(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .build();
+    });
+
+    let result = tauri::async_runtime::spawn_blocking(move || match group {
+        Some(g) => closer::close_group(&g, &opts),
+        None => closer::close_all(&opts),
+    }).await.map_err(|e| e.to_string());
+
+    let app3 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = app3.get_webview_window("close-overlay") { let _ = w.close(); }
+    });
+    CLOSING.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
+async fn close_all_apps(app: tauri::AppHandle) -> Result<usize, String> {
+    run_close(app, None).await
+}
+
+#[tauri::command]
+async fn close_group_apps(group_id: String, app: tauri::AppHandle) -> Result<usize, String> {
+    run_close(app, Some(group_id)).await
+}
+
+#[tauri::command]
+fn set_close_all_settings(
+    hotkey: Option<String>,
+    force: bool,
+    desktops: Vec<Vec<u8>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let hotkey = hotkey.map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
+    let key = hotkey.clone().unwrap_or_default();
+    update_hotkey_setting(&app, &key, HotkeyOwner::CloseAll, move |c| {
+        c.close_all_hotkey = hotkey.clone();
+        c.close_all_force = force;
+        c.close_all_desktops = desktops.clone();
+    })
+}
+
+#[tauri::command]
+fn set_group_close_settings(
+    group_id: String,
+    hotkey: Option<String>,
+    force: bool,
+    desktops: Vec<Vec<u8>>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let hotkey = hotkey.map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
+    let key = hotkey.clone().unwrap_or_default();
+    let exists = app.state::<AppState>().0.lock().unwrap().groups.iter().any(|g| g.id == group_id);
+    if !exists {
+        return Err("Save the group first.".into());
+    }
+    let owner = HotkeyOwner::Group(group_id.clone());
+    update_hotkey_setting(&app, &key, owner, move |c| {
+        if let Some(g) = c.groups.iter_mut().find(|g| g.id == group_id) {
+            g.close_hotkey = hotkey.clone();
+            g.close_force = force;
+            g.close_desktops = desktops.clone();
+        }
+    })
+}
+
+#[derive(PartialEq)]
+enum HotkeyOwner { ShowHide, CloseAll, Group(String) }
+
+/// "Ctrl + Alt+X" and "ctrl+alt+x" are the same key.
+fn same_hotkey(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.to_ascii_lowercase().replace(' ', "");
+    !a.trim().is_empty() && norm(a) == norm(b)
+}
+
+/// Who already uses `key` in TakeOff, other than `owner`.
+fn hotkey_used_by(config: &AppConfig, key: &str, owner: &HotkeyOwner) -> Option<String> {
+    if *owner != HotkeyOwner::ShowHide && same_hotkey(&config.hotkey, key) {
+        return Some("Show/Hide TakeOff".into());
+    }
+    if *owner != HotkeyOwner::CloseAll && config.close_all_hotkey.as_deref().map_or(false, |k| same_hotkey(k, key)) {
+        return Some("Close All".into());
+    }
+    config.groups.iter()
+        .filter(|g| *owner != HotkeyOwner::Group(g.id.clone()))
+        .find(|g| g.close_hotkey.as_deref().map_or(false, |k| same_hotkey(k, key)))
+        .map(|g| format!("Close Group \"{}\"", g.name))
+}
+
+/// Saves a hotkey-related setting and re-registers every hotkey. If the new
+/// key is taken (inside TakeOff, or by another program) nothing is saved.
+fn update_hotkey_setting(
+    app: &tauri::AppHandle,
+    key: &str,
+    owner: HotkeyOwner,
+    apply: impl Fn(&mut AppConfig),
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let previous = state.0.lock().unwrap().clone();
+    if let Some(user) = hotkey_used_by(&previous, key, &owner) {
+        return Err(format!("{} is already used by {}.", key, user));
+    }
+    let mut config = previous.clone();
+    apply(&mut config);
+    *state.0.lock().unwrap() = config.clone();
+
+    let failed = register_hotkeys(app);
+    if !key.is_empty() && failed.iter().any(|f| same_hotkey(f, key)) {
+        *state.0.lock().unwrap() = previous;
+        register_hotkeys(app);
+        return Err(format!("{} couldn't be registered. Another program is probably using it.", key));
+    }
+    config::save_config(&config)
+}
+
+fn toggle_widget(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("widget") {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+        } else {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+}
+
+/// (Re)registers every global hotkey from the current config: show/hide,
+/// Close All, and each visible group's Close Group key. Returns the keys that
+/// failed to register. Called at startup and after any change that could
+/// affect them (hotkey settings, deleting a group).
+pub(crate) fn register_hotkeys(app: &tauri::AppHandle) -> Vec<String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let config = app.state::<AppState>().0.lock().unwrap().clone();
+    let mut failed = Vec::new();
+
+    let h = app.clone();
+    if let Err(e) = gs.on_shortcut(config.hotkey.as_str(), move |_a, _s, ev| {
+        if ev.state == ShortcutState::Pressed { toggle_widget(&h); }
+    }) {
+        eprintln!("[hotkey] Failed to register {}: {}", config.hotkey, e);
+        failed.push(config.hotkey.clone());
+    }
+
+    let mut close_keys: Vec<(String, Option<String>)> = Vec::new();
+    if let Some(k) = &config.close_all_hotkey { close_keys.push((k.clone(), None)); }
+    for g in config.groups.iter().filter(|g| !g.hidden) {
+        if let Some(k) = &g.close_hotkey { close_keys.push((k.clone(), Some(g.id.clone()))); }
+    }
+    for (key, group_id) in close_keys {
+        let h = app.clone();
+        if let Err(e) = gs.on_shortcut(key.as_str(), move |_a, _s, ev| {
+            if ev.state == ShortcutState::Pressed {
+                let (h, g) = (h.clone(), group_id.clone());
+                tauri::async_runtime::spawn(async move { let _ = run_close(h, g).await; });
+            }
+        }) {
+            eprintln!("[hotkey] Failed to register {}: {}", key, e);
+            failed.push(key);
+        }
+    }
+    failed
 }
 
 #[tauri::command]
@@ -1094,29 +1342,10 @@ fn clear_command_file(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_hotkey(hotkey: String, state: State<AppState>, app: tauri::AppHandle) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-    let old_hotkey = {
-        let mut config = state.0.lock().unwrap();
-        let old = config.hotkey.clone();
-        config.hotkey = hotkey.clone();
-        config::save_config(&config)?;
-        old
-    };
-    let _ = app.global_shortcut().unregister(old_hotkey.as_str());
-    let handle = app.clone();
-    app.global_shortcut().on_shortcut(hotkey.as_str(), move |_app, _shortcut, event| {
-        if event.state == ShortcutState::Pressed {
-            if let Some(window) = handle.get_webview_window("widget") {
-                if window.is_visible().unwrap_or(false) {
-                    let _ = window.hide();
-                } else {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
-        }
-    }).map_err(|e| e.to_string())
+fn set_hotkey(hotkey: String, app: tauri::AppHandle) -> Result<(), String> {
+    let hotkey = hotkey.trim().to_string();
+    if hotkey.is_empty() { return Err("Pick a hotkey first.".into()); }
+    update_hotkey_setting(&app, &hotkey, HotkeyOwner::ShowHide, |c| c.hotkey = hotkey.clone())
 }
 
 #[tauri::command]
@@ -2110,15 +2339,16 @@ fn popup_group_menu(
                 startup_on && licensed,
                 None::<&str>,
             ).map_err(|e| e.to_string())?;
+            let close_group = MenuItem::with_id(&handle, format!("ctx-close-group:{}", group_id), "Close Group Apps", true, None::<&str>).map_err(|e| e.to_string())?;
             let sep    = PredefinedMenuItem::separator(&handle).map_err(|e| e.to_string())?;
             let delete = MenuItem::with_id(&handle, format!("ctx-delete:{}", group_id), "Delete Group",  true, None::<&str>).map_err(|e| e.to_string())?;
             let sep2   = PredefinedMenuItem::separator(&handle).map_err(|e| e.to_string())?;
             let share   = MenuItem::with_id(&handle, "ctx-share",   "Share TakeOff", true, None::<&str>).map_err(|e| e.to_string())?;
             let upgrade = MenuItem::with_id(&handle, "ctx-upgrade", "Upgrade",        true, None::<&str>).map_err(|e| e.to_string())?;
             let menu = if licensed {
-                Menu::with_items(&handle, &[&edit, &color, &detach, &startup, &sep, &delete, &sep2, &share]).map_err(|e| e.to_string())?
+                Menu::with_items(&handle, &[&edit, &color, &detach, &startup, &close_group, &sep, &delete, &sep2, &share]).map_err(|e| e.to_string())?
             } else {
-                Menu::with_items(&handle, &[&edit, &color, &detach, &startup, &sep, &delete, &sep2, &share, &upgrade]).map_err(|e| e.to_string())?
+                Menu::with_items(&handle, &[&edit, &color, &detach, &startup, &close_group, &sep, &delete, &sep2, &share, &upgrade]).map_err(|e| e.to_string())?
             };
             if let Some(win) = handle.get_webview_window(&window_label) {
                 if is_widget { force_foreground(&win); }
@@ -2430,6 +2660,8 @@ fn show_widget_context_menu(app: tauri::AppHandle, state: State<AppState>) -> Re
             let upgrade = MenuItem::with_id(&handle, "ctx-upgrade", "Upgrade",        true, None::<&str>)
                 .map_err(|e| e.to_string())?;
             let sep2    = PredefinedMenuItem::separator(&handle).map_err(|e| e.to_string())?;
+            let close_all = MenuItem::with_id(&handle, "widget-close-all", "Close All Apps", true, None::<&str>)
+                .map_err(|e| e.to_string())?;
             let quit    = MenuItem::with_id(&handle, "widget-close", "Quit TakeOff",  true, None::<&str>)
                 .map_err(|e| e.to_string())?;
 
@@ -2438,22 +2670,22 @@ fn show_widget_context_menu(app: tauri::AppHandle, state: State<AppState>) -> Re
                 (true,  true)  => Menu::with_items(&handle, &[
                     &settings as &dyn tauri::menu::IsMenuItem<_>,
                     &change_color, &low_profile_item, &bring_send, &reattach, &startup,
-                    &sep1, &share, &sep2, &quit,
+                    &sep1, &share, &sep2, &close_all, &quit,
                 ]).map_err(|e| e.to_string())?,
                 (true,  false) => Menu::with_items(&handle, &[
                     &settings as &dyn tauri::menu::IsMenuItem<_>,
                     &change_color, &low_profile_item, &bring_send, &startup,
-                    &sep1, &share, &sep2, &quit,
+                    &sep1, &share, &sep2, &close_all, &quit,
                 ]).map_err(|e| e.to_string())?,
                 (false, true)  => Menu::with_items(&handle, &[
                     &settings as &dyn tauri::menu::IsMenuItem<_>,
                     &change_color, &low_profile_item, &bring_send, &reattach, &startup,
-                    &sep1, &share, &upgrade, &sep2, &quit,
+                    &sep1, &share, &upgrade, &sep2, &close_all, &quit,
                 ]).map_err(|e| e.to_string())?,
                 (false, false) => Menu::with_items(&handle, &[
                     &settings as &dyn tauri::menu::IsMenuItem<_>,
                     &change_color, &low_profile_item, &bring_send, &startup,
-                    &sep1, &share, &upgrade, &sep2, &quit,
+                    &sep1, &share, &upgrade, &sep2, &close_all, &quit,
                 ]).map_err(|e| e.to_string())?,
             };
             if let Some(window) = handle.get_webview_window("widget") {
@@ -3222,6 +3454,12 @@ pub fn run() {
                             ),
                         }
                     });
+                } else if let Some(group_id) = id.strip_prefix("ctx-close-group:") {
+                    let (app2, gid) = (app.clone(), group_id.to_string());
+                    tauri::async_runtime::spawn(async move { let _ = run_close(app2, Some(gid)).await; });
+                } else if id == "widget-close-all" {
+                    let app2 = app.clone();
+                    tauri::async_runtime::spawn(async move { let _ = run_close(app2, None).await; });
                 } else if let Some(group_id) = id.strip_prefix("ctx-delete:") {
                     if let Some(window) = app.get_webview_window("widget") {
                         let _ = window.emit("context-menu:delete", group_id);
@@ -3268,33 +3506,7 @@ pub fn run() {
                         let _ = open_add_btn_color_window(app2).await;
                     });
                 } else if id == "widget-settings" {
-                    let app2 = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Some(existing) = app2.get_webview_window("config") {
-                            let _ = existing.set_focus();
-                        } else {
-                            let _ = tauri::WebviewWindowBuilder::new(
-                                &app2,
-                                "config",
-                                tauri::WebviewUrl::App("config.html?tab=settings".into()),
-                            )
-                            .title("App Settings")
-                            // Same 2x width / 1.25x height as the group editor —
-                            // it is the same config.html, so a different width
-                            // would be undone by fitWindow() on first render.
-                            .inner_size(840.0, 575.0)
-                            .disable_drag_drop_handler()   // see open_config_window_inner
-                            .center()
-                            .decorations(true)
-                            .resizable(false)
-                            // Same reasoning as open_config_window_inner: this
-                            // is the same config.html and would otherwise sit
-                            // above whatever the user clicks next.
-                            .always_on_top(false)
-                            .focused(true)
-                            .build();
-                        }
-                    });
+                    open_settings_window(app.clone());
                 } else if id == "ctx-share" {
                     // Write to clipboard from Rust so it works even when the
                     // webview lost focus to the native menu. Then emit an event
@@ -3455,26 +3667,8 @@ pub fn run() {
                 }
             }
 
-            // Register global hotkey
-            {
-                use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-                let hotkey = app.state::<AppState>().0.lock().unwrap().hotkey.clone();
-                let handle = app.handle().clone();
-                if let Err(e) = app.handle().global_shortcut().on_shortcut(hotkey.as_str(), move |_app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        if let Some(window) = handle.get_webview_window("widget") {
-                            if window.is_visible().unwrap_or(false) {
-                                let _ = window.hide();
-                            } else {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
-                    }
-                }) {
-                    eprintln!("[hotkey] Failed to register {}: {}", hotkey, e);
-                }
-            }
+            // Register global hotkeys (show/hide, Close All, Close Group).
+            register_hotkeys(app.handle());
 
             // Check for updates in the background (release builds only).
             // Runs once at startup, then re-checks every hour so users see
@@ -3508,6 +3702,10 @@ pub fn run() {
             delete_group,
             launch_group,
             abort_launch,
+            close_all_apps,
+            close_group_apps,
+            set_close_all_settings,
+            set_group_close_settings,
             set_preferred_browser,
             activate_license,
             deactivate_license,

@@ -1177,6 +1177,22 @@ async function showLayoutEditor() {
 // window snaps back to the old width.
 const CONFIG_WINDOW_WIDTH = 840;
 
+// Grows the window so the whole Settings tab fits, up to 90% of the screen;
+// anything beyond that scrolls (#tab-settings has overflow-y: auto). Moves the
+// window back on screen if growing pushed its bottom edge off it.
+async function fitSettingsWindow() {
+  const tab = document.getElementById('tab-settings');
+  if (!tab || tab.style.display === 'none') return;
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  const overflow = tab.scrollHeight - tab.clientHeight;
+  const cap = Math.floor(window.screen.availHeight * 0.9);
+  const wanted = Math.min(window.innerHeight + Math.max(overflow, 0), cap);
+  if (wanted <= window.innerHeight) return;
+  const win = getCurrentWindow();
+  await win.setSize(new LogicalSize(CONFIG_WINDOW_WIDTH, wanted));
+  if (window.screenY + wanted + 40 > window.screen.availHeight) await win.center();
+}
+
 async function fitWindow() {
   await new Promise(resolve => requestAnimationFrame(resolve));
   const h = document.querySelector('.config-window').offsetHeight;
@@ -1444,7 +1460,9 @@ function switchTab(name) {
   // The startup summary is built from the backend, and the Group tab's toggle
   // can change it while Settings is hidden — rebuild on the way in rather than
   // showing a stale list.
-  if (name === 'settings') renderStartupGroups();
+  if (name === 'settings') {
+    Promise.all([renderStartupGroups(), renderCloseTable()]).then(fitSettingsWindow);
+  }
 }
 
 function initTabs() {
@@ -1488,6 +1506,7 @@ async function initSettingsTab() {
   await initAnalyticsToggle();
 
   initHotkeyRecorder();
+  await renderCloseTable();
 
   document.getElementById('hotkey-save-btn').addEventListener('click', async () => {
     const hotkey = document.getElementById('hotkey-input').value.trim();
@@ -1540,13 +1559,20 @@ let hotkeyRecording = false;
 function initHotkeyRecorder() {
   const recordBtn = document.getElementById('hotkey-record-btn');
   if (!recordBtn) return;
+  attachHotkeyRecorder(
+    document.getElementById('hotkey-input'),
+    recordBtn,
+    document.getElementById('hotkey-save-status'),
+  );
+}
 
+// Turns `recordBtn` into a "press a key combo" recorder that writes into
+// `input`. Shared by the show/hide hotkey, Close All and Close Group.
+function attachHotkeyRecorder(input, recordBtn, statusEl, onRecorded) {
   recordBtn.addEventListener('click', () => {
     if (hotkeyRecording) return;
     hotkeyRecording = true;
 
-    const input = document.getElementById('hotkey-input');
-    const statusEl = document.getElementById('hotkey-save-status');
     const previousValue = input.value;
 
     input.value = 'Press a key combo…';
@@ -1597,13 +1623,172 @@ function initHotkeyRecorder() {
       parts.push(e.code);
 
       input.value = parts.join('+');
-      statusEl.style.color = '#4caf50';
-      statusEl.textContent = 'Recorded — click Save to apply';
       stop();
+      if (onRecorded) {
+        onRecorded();
+      } else {
+        statusEl.style.color = '#4caf50';
+        statusEl.textContent = 'Recorded — click Save to apply';
+      }
     };
 
     document.addEventListener('keydown', onKeyDown, true);
   });
+}
+
+// ── Closing apps (Settings tab) ──────────────────────────────────────────────
+//
+// One table: a "All apps" row for Close All, then one row per visible group for
+// Close Group. Every change saves immediately — there are no Save buttons — and
+// a rejected hotkey (taken in TakeOff or by another program) is put back.
+// Desktops are 16-byte GUIDs (arrays of numbers); an empty list means all.
+
+const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+async function renderCloseTable() {
+  const table = document.getElementById('close-table');
+  if (!table) return;
+  const [config, desktops] = await Promise.all([
+    invoke('get_config'),
+    invoke('get_virtual_desktops').catch(() => []),
+  ]);
+
+  table.innerHTML = `
+    <div class="close-head"></div>
+    <div class="close-head">Hotkey</div>
+    <div class="close-head close-center">Force kill</div>
+    <div class="close-head">Desktops</div>
+    <div class="close-head"></div>`;
+
+  addCloseRow(table, desktops, {
+    label: '<span class="close-name-strong">All apps</span>',
+    initial: { hotkey: config.close_all_hotkey, force: config.close_all_force, desktops: config.close_all_desktops },
+    save: (s) => invoke('set_close_all_settings', s),
+  });
+
+  const groups = config.groups.filter((g) => !g.hidden);
+  if (!groups.length) {
+    const empty = document.createElement('p');
+    empty.className = 'close-empty';
+    empty.textContent = 'Groups you create will appear here.';
+    table.appendChild(empty);
+  }
+  for (const g of groups) {
+    addCloseRow(table, desktops, {
+      label: `<span class="close-icon">${escHtml(g.icon)}</span>${escHtml(g.name)}`,
+      initial: { hotkey: g.close_hotkey, force: g.close_force, desktops: g.close_desktops },
+      save: (s) => invoke('set_group_close_settings', { groupId: g.id, ...s }),
+    });
+  }
+}
+
+function addCloseRow(table, desktops, { label, initial, save }) {
+  // Last saved state: what a failed save reverts to.
+  let saved = {
+    hotkey: initial.hotkey || null,
+    force: Boolean(initial.force),
+    desktops: initial.desktops || [],
+  };
+
+  const name = document.createElement('div');
+  name.className = 'close-name';
+  name.innerHTML = label;
+
+  // Hotkey: read-only field, set by recording, cleared with ✕.
+  const keyCell = document.createElement('div');
+  keyCell.className = 'close-key';
+  keyCell.innerHTML = `
+    <input type="text" class="hotkey-input hotkey-input--sm" placeholder="None" readonly />
+    <button class="btn btn-cancel btn-xs close-record" title="Record a hotkey">⌨ Record</button>
+    <button class="btn btn-cancel btn-xs close-clear" title="Remove the hotkey">✕</button>`;
+  const input = keyCell.querySelector('input');
+  input.value = saved.hotkey || '';
+
+  const forceCell = document.createElement('div');
+  forceCell.className = 'close-center';
+  forceCell.innerHTML = '<input type="checkbox" class="close-force" title="Shut down apps still open after 2 seconds" />';
+  const force = forceCell.querySelector('input');
+  force.checked = saved.force;
+
+  // Desktops: a compact dropdown of checkboxes.
+  const deskCell = document.createElement('div');
+  deskCell.innerHTML = `<details class="desk-pick"><summary></summary><div class="desk-menu"></div></details>`;
+  const pick = deskCell.querySelector('details');
+  const summary = deskCell.querySelector('summary');
+  const menu = deskCell.querySelector('.desk-menu');
+  const key = (g) => (g || []).join(',');
+  const chosen = new Set(saved.desktops.map(key));
+
+  const allLabel = document.createElement('label');
+  allLabel.innerHTML = '<input type="checkbox" /> All desktops';
+  menu.appendChild(allLabel);
+  const allBox = allLabel.querySelector('input');
+  const boxes = desktops.map((d) => {
+    const l = document.createElement('label');
+    const b = document.createElement('input');
+    b.type = 'checkbox';
+    b.checked = chosen.has(key(d.guid));
+    b._guid = d.guid;
+    b._name = d.name || `Desktop ${d.index + 1}`;
+    l.append(b, ' ' + b._name);
+    menu.appendChild(l);
+    return b;
+  });
+  // A saved desktop that no longer exists would leave nothing ticked: show "all".
+  allBox.checked = chosen.size === 0 || !boxes.some((b) => b.checked);
+
+  const status = document.createElement('div');
+  status.className = 'close-status';
+
+  const describe = () => {
+    boxes.forEach((b) => { b.disabled = allBox.checked; });
+    const picked = boxes.filter((b) => b.checked);
+    summary.textContent = allBox.checked || !picked.length
+      ? 'All desktops'
+      : picked.map((b) => b._name).join(', ');
+  };
+  describe();
+
+  const current = () => ({
+    hotkey: input.value.trim() || null,
+    force: force.checked,
+    desktops: allBox.checked ? [] : boxes.filter((b) => b.checked).map((b) => b._guid),
+  });
+
+  const commit = async () => {
+    const next = current();
+    try {
+      await save(next);
+      saved = next;
+      status.style.color = '#4caf50';
+      status.textContent = 'Saved ✓';
+      setTimeout(() => { if (status.textContent === 'Saved ✓') status.textContent = ''; }, 1500);
+    } catch (e) {
+      input.value = saved.hotkey || '';
+      force.checked = saved.force;
+      status.style.color = '#e94560';
+      status.textContent = typeof e === 'string' ? e : 'Could not save.';
+    }
+  };
+
+  attachHotkeyRecorder(input, keyCell.querySelector('.close-record'), status, commit);
+  keyCell.querySelector('.close-clear').addEventListener('click', () => {
+    if (!input.value) return;
+    input.value = '';
+    commit();
+  });
+  force.addEventListener('change', commit);
+  allBox.addEventListener('change', () => { describe(); commit(); });
+  boxes.forEach((b) => b.addEventListener('change', () => {
+    // Unticking the last desktop means "all" rather than "none".
+    if (!boxes.some((x) => x.checked)) allBox.checked = true;
+    describe();
+    commit();
+  }));
+  // Close the dropdown when clicking elsewhere.
+  document.addEventListener('click', (e) => { if (!pick.contains(e.target)) pick.open = false; });
+
+  table.append(name, keyCell, forceCell, deskCell, status);
 }
 
 // Desktop/monitor lookups for the placement chips. Cached as promises for the
