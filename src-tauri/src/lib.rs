@@ -408,6 +408,25 @@ fn watch_open_groups(app: tauri::AppHandle) {
     });
 }
 
+/// Writes the close diagnostics report next to config.json and opens it in
+/// Notepad. Works in release builds, unlike the debug log.
+#[tauri::command]
+async fn save_close_diagnostics(app: tauri::AppHandle) -> Result<String, String> {
+    let (groups, browser) = {
+        let state = app.state::<AppState>();
+        let cfg = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let groups: Vec<config::Group> = cfg.groups.iter().filter(|g| !g.hidden).cloned().collect();
+        (groups, cfg.preferred_browser.clone())
+    };
+    let report = tauri::async_runtime::spawn_blocking(move || closer::diagnostics(&groups, browser.as_deref()))
+        .await.map_err(|e| e.to_string())?;
+    let path = config::config_path().with_file_name("close-diagnostics.txt");
+    std::fs::write(&path, report).map_err(|e| e.to_string())?;
+    let path = path.to_string_lossy().into_owned();
+    open_in_notepad(&path)?;
+    Ok(path)
+}
+
 #[tauri::command]
 async fn close_all_apps(app: tauri::AppHandle) -> Result<usize, String> {
     run_close(app, None).await
@@ -3935,6 +3954,7 @@ pub fn run() {
             abort_launch,
             close_all_apps,
             close_group_apps,
+            save_close_diagnostics,
             get_open_groups,
             set_close_all_settings,
             set_group_close_settings,

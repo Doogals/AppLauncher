@@ -83,10 +83,15 @@ pub fn close_all(opts: &CloseOptions) -> usize {
 pub fn close_group(group: &Group, opts: &CloseOptions, preferred_browser: Option<&str>) -> usize {
     #[cfg(target_os = "windows")]
     {
-        let _ = preferred_browser;
         let rules: Vec<Rule> = group.items.iter().filter_map(rule_for_item).collect();
         let titles: Vec<TitleRule> = group.items.iter().filter_map(title_rule_for_item).collect();
         let tracked = crate::launcher::windows_opened_for_group(&group.id);
+        // The tracked list remembers every window ever launched for the group,
+        // including items since removed from it. A tracked window only counts
+        // if a CURRENT item could own it: without this, removing Copilot from a
+        // group and closing the group still closed Copilot.
+        let tracked_for_item = |w: &Win| tracked.contains(&w.hwnd)
+            && group.items.iter().any(|i| could_host(i, preferred_browser, &w.exe));
 
         let mut targets = Vec::new();
         let mut owned_by_item = std::collections::HashSet::new();
@@ -94,7 +99,7 @@ pub fn close_group(group: &Group, opts: &CloseOptions, preferred_browser: Option
             if rules.iter().any(|r| r.matches(&w)) {
                 owned_by_item.insert(w.hwnd);
                 targets.push(w);
-            } else if tracked.contains(&w.hwnd) || titles.iter().any(|t| t.matches(&w)) {
+            } else if tracked_for_item(&w) || titles.iter().any(|t| t.matches(&w)) {
                 targets.push(w);
             }
         }
@@ -145,6 +150,70 @@ pub fn open_groups(groups: &[Group], preferred_browser: Option<&str>) -> Vec<Str
     return crate::linux_windows::open_groups(groups, preferred_browser);
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { let _ = (groups, preferred_browser); vec![] }
+}
+
+/// A plain-text report of why each group's Close button is or isn't showing:
+/// every item, how it is matched and which open windows matched it, then every
+/// open window with what TakeOff can read about it. The debug log does not
+/// exist in release builds, so this is the only way to see this on a user's PC.
+/// Stays on the user's machine; nothing is sent.
+pub fn diagnostics(groups: &[Group], preferred_browser: Option<&str>) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "TakeOff {} close diagnostics\n", env!("CARGO_PKG_VERSION"));
+    #[cfg(target_os = "windows")]
+    {
+        let all = app_windows(&[]);
+        let open = open_groups(groups, preferred_browser);
+        for g in groups {
+            let _ = writeln!(out, "GROUP \"{}\"  close button: {}", g.name,
+                if open.contains(&g.id) { "SHOWING" } else { "not showing" });
+            if !g.close_desktops.is_empty() {
+                let _ = writeln!(out, "  limited to {} chosen desktop(s)", g.close_desktops.len());
+            }
+            let tracked = crate::launcher::windows_opened_for_group(&g.id);
+            let _ = writeln!(out, "  windows TakeOff opened for this group: {:?}", tracked);
+            let wins: Vec<&Win> = all.iter().filter(|w| on_selected_desktop(w.hwnd, &g.close_desktops)).collect();
+            for item in &g.items {
+                let counted = window_items(&g.items).iter().any(|i| std::ptr::eq(*i, item));
+                let rule = rule_for_item(item);
+                let title = title_rule_for_item(item);
+                let rule_desc = match &rule {
+                    Some(Rule::Exe(p)) => format!("exe = {p}"),
+                    Some(Rule::Folder(d)) => format!("exe inside {d}"),
+                    Some(Rule::Aumid(a)) => format!("Store app id = {a}"),
+                    None => "none".into(),
+                };
+                let _ = writeln!(out, "  ITEM {:?} \"{}\"{}", item.item_type, item.display_name.as_deref().unwrap_or("-"),
+                    if counted { "" } else { "  (shares a window, not counted)" });
+                let _ = writeln!(out, "    path: {}", item.path.as_deref().unwrap_or("-"));
+                let _ = writeln!(out, "    rule: {rule_desc}   title rule: {}", if title.is_some() { "yes" } else { "no" });
+                let mut any = false;
+                for w in &wins {
+                    let how = if rule.as_ref().map_or(false, |r| r.matches(w)) { Some("rule") }
+                        else if title.as_ref().map_or(false, |t| t.matches(w)) { Some("title") }
+                        else if tracked.contains(&w.hwnd) && could_host(item, preferred_browser, &w.exe) { Some("opened by TakeOff") }
+                        else { None };
+                    if let Some(how) = how {
+                        any = true;
+                        let _ = writeln!(out, "    MATCH ({how}): {:#x} {}", w.hwnd, w.exe_path);
+                    }
+                }
+                if !any { let _ = writeln!(out, "    NO MATCHING WINDOW"); }
+            }
+            let _ = writeln!(out);
+        }
+        let _ = writeln!(out, "OPEN WINDOWS ({})", all.len());
+        for w in &all {
+            let aumid = crate::launcher::aumid_for_hwnd(w.hwnd).unwrap_or_else(|| "-".into());
+            let _ = writeln!(out, "  {:#x} pid {}  exe: {}", w.hwnd, w.pid,
+                if w.exe_path.is_empty() { "(unreadable)" } else { &w.exe_path });
+            let _ = writeln!(out, "      store id: {aumid}   title: {}", w.title);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (groups, preferred_browser); out.push_str("Only available on Windows.\n"); }
+    out
 }
 
 /// The items that should each have a window. Websites with no saved position or
@@ -324,7 +393,7 @@ enum Rule {
 impl Rule {
     fn matches(&self, w: &Win) -> bool {
         match self {
-            Rule::Exe(p) => !w.exe_path.is_empty() && &w.exe_path == p,
+            Rule::Exe(p) => exe_matches(p, &w.exe_path),
             Rule::Folder(dir) => !w.exe_path.is_empty() && w.exe_path.starts_with(dir.as_str()),
             Rule::Aumid(a) => crate::launcher::aumid_for_hwnd(w.hwnd)
                 .map_or(false, |got| got.eq_ignore_ascii_case(a)),
@@ -332,9 +401,26 @@ impl Rule {
     }
 }
 
+/// Does a window owned by `window_exe` belong to an item launched as
+/// `item_exe`? Both lowercase. Besides the exact path, a Store app's window
+/// counts when its exe has the same name as the item's: many programs are
+/// launched through a stub or alias that hands off to the real exe under
+/// WindowsApps. Windows 11's `System32\notepad.exe` is one, so a Notepad item
+/// never matched its own window.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn exe_matches(item_exe: &str, window_exe: &str) -> bool {
+    if window_exe.is_empty() { return false; }
+    if window_exe == item_exe { return true; }
+    window_exe.contains("\\windowsapps\\")
+        && !file_name_lower(item_exe).is_empty()
+        && file_name_lower(item_exe) == file_name_lower(window_exe)
+}
+
 #[cfg(target_os = "windows")]
 fn folder_rule(dir: &std::path::Path) -> Rule {
-    let mut d = dir.to_string_lossy().to_ascii_lowercase();
+    // Steam's library paths come back with forward slashes; window exe paths
+    // never have them, so without this a Steam game was never recognised.
+    let mut d = dir.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
     if !d.ends_with('\\') { d.push('\\'); }
     Rule::Folder(d)
 }
@@ -617,6 +703,16 @@ mod tests {
         assert!(!each_gets_its_own(&[vec![0], vec![0]]));
         assert!(each_gets_its_own(&[vec![0, 1], vec![0]]));
         assert!(!each_gets_its_own(&[vec![0, 1], vec![0, 1], vec![0, 1]]));
+    }
+
+    #[test]
+    fn stub_exes_match_their_store_app_window() {
+        let real = r"c:\program files\windowsapps\microsoft.windowsnotepad_11.2609.11.0_x64__8wekyb3d8bbwe\notepad\notepad.exe";
+        assert!(exe_matches(r"c:\windows\system32\notepad.exe", real));
+        assert!(exe_matches(r"c:\tools\foo.exe", r"c:\tools\foo.exe"));
+        // Same name, but neither is a Store app: two different programs.
+        assert!(!exe_matches(r"c:\a\launcher.exe", r"c:\b\launcher.exe"));
+        assert!(!exe_matches(r"c:\windows\system32\notepad.exe", ""));
     }
 
     #[test]

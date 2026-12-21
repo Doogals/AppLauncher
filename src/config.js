@@ -1673,6 +1673,10 @@ function attachHotkeyRecorder(input, recordBtn, statusEl, onRecorded) {
 
 const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+document.getElementById('close-diag-btn')?.addEventListener('click', () => {
+  invoke('save_close_diagnostics').catch((e) => alert(`Could not save diagnostics: ${e}`));
+});
+
 async function renderCloseTable() {
   const table = document.getElementById('close-table');
   if (!table) return;
