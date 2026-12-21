@@ -2,7 +2,7 @@
 name = "applauncher"
 version = "0.6.8"
 description = "A Tauri App"
-authors = ["you"]
+authors = ["TonicTech"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -34,6 +34,11 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 image = { version = "0.25", default-features = false, features = ["png"] }
 axum = "0.7"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", features = ["res"] }
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

@@ -201,8 +201,10 @@ fn expand_env_string(s: &str) -> String {
     String::from_utf16_lossy(&out[..end])
 }
 
-// Linux/macOS: Windows Apps picker not supported — return empty
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub use crate::linux::get_installed_apps;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn get_installed_apps() -> Vec<InstalledApp> {
     vec![]
 }
@@ -316,6 +318,14 @@ const CURATED_PACKAGED_KEYWORDS: &[&str] = &["claude", "chatgpt", "copilot"];
 /// Windows Apps picker) against CURATED_EXE_NAMES — no usage history involved.
 /// Also includes packaged/MSIX apps matched separately (see get_packaged_apps).
 pub fn get_suggested_apps() -> Vec<InstalledApp> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::get_suggested_apps();
+    #[cfg(not(target_os = "linux"))]
+    return curated_apps();
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn curated_apps() -> Vec<InstalledApp> {
     let mut results: Vec<InstalledApp> = get_installed_apps()
         .into_iter()
         .filter(|app| {
@@ -527,8 +537,8 @@ mod tests {
                 app.path
             );
         }
-        #[cfg(not(target_os = "windows"))]
-        assert!(apps.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(apps.iter().all(|a| a.path.ends_with(".desktop") && !a.name.is_empty()));
     }
 
     #[cfg(target_os = "windows")]

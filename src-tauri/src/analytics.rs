@@ -149,7 +149,10 @@ pub fn os_version() -> String {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub use crate::linux::{os_version, today_ymd};
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn os_version() -> String {
     "non-windows".to_string()
 }
@@ -164,7 +167,7 @@ pub fn today_ymd() -> String {
     format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn today_ymd() -> String {
     "1970-01-01".to_string()
 }

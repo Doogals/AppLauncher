@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "category": "Utility",
+    "shortDescription": "Open your apps, files and websites together with one click",
+    "linux": {
+      "deb": {
+        "depends": ["xdg-utils"],
+        "recommends": ["fonts-noto-color-emoji"]
+      }
+    }
+  }
+}

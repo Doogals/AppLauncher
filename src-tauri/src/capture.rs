@@ -71,20 +71,16 @@ const BROWSER_EXES: &[&str] = &[
 ];
 
 fn file_name_lower(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|f| f.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default()
+    path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase()
 }
 
 /// Turns `Code.exe` into `Code`. The window title is usually a better label but
 /// it changes with whatever document is open, so the exe stem is the stable
 /// fallback.
 fn display_name_from_path(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_stem()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Unknown".to_string())
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    if stem.is_empty() { "Unknown".to_string() } else { stem.to_string() }
 }
 
 /// Whether a scanned window should be offered at all.
@@ -218,7 +214,10 @@ pub fn capture_open_windows() -> Vec<CapturedWindow> {
     out
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub use crate::linux_windows::capture_open_windows;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn capture_open_windows() -> Vec<CapturedWindow> {
     vec![]
 }

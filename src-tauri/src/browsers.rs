@@ -13,6 +13,12 @@ pub struct BookmarkItem {
     pub url: String,
 }
 
+#[cfg(target_os = "linux")]
+pub fn get_installed_browsers() -> Vec<BrowserInfo> {
+    crate::linux::get_installed_browsers()
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn get_installed_browsers() -> Vec<BrowserInfo> {
     browser_candidates()
         .into_iter()
@@ -73,39 +79,6 @@ fn browser_candidates() -> Vec<BrowserInfo> {
     candidates_from_defs(defs)
 }
 
-#[cfg(target_os = "linux")]
-fn browser_candidates() -> Vec<BrowserInfo> {
-    let defs: Vec<(&str, Vec<String>)> = vec![
-        ("Google Chrome", vec![
-            "/usr/bin/google-chrome".to_string(),
-            "/usr/bin/google-chrome-stable".to_string(),
-            "/opt/google/chrome/chrome".to_string(),
-        ]),
-        ("Chromium", vec![
-            "/usr/bin/chromium".to_string(),
-            "/usr/bin/chromium-browser".to_string(),
-        ]),
-        ("Mozilla Firefox", vec![
-            "/usr/bin/firefox".to_string(),
-            "/usr/lib/firefox/firefox".to_string(),
-        ]),
-        ("Brave", vec![
-            "/usr/bin/brave-browser".to_string(),
-            "/usr/bin/brave-browser-stable".to_string(),
-            "/opt/brave.com/brave/brave".to_string(),
-        ]),
-        ("Vivaldi", vec![
-            "/usr/bin/vivaldi".to_string(),
-            "/usr/bin/vivaldi-stable".to_string(),
-        ]),
-        ("Opera", vec![
-            "/usr/bin/opera".to_string(),
-        ]),
-    ];
-
-    candidates_from_defs(defs)
-}
-
 #[cfg(target_os = "macos")]
 fn browser_candidates() -> Vec<BrowserInfo> {
     let defs: Vec<(&str, Vec<String>)> = vec![
@@ -132,6 +105,7 @@ fn browser_candidates() -> Vec<BrowserInfo> {
     candidates_from_defs(defs)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn candidates_from_defs(defs: Vec<(&str, Vec<String>)>) -> Vec<BrowserInfo> {
     let mut result = Vec::new();
     for (name, paths) in &defs {
@@ -177,25 +151,24 @@ fn chromium_bookmark_path(browser_path: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn chromium_bookmark_path(browser_path: &str) -> Option<PathBuf> {
+    // (in the browser's name, its profile, its Flatpak id, its Snap name)
+    const PROFILES: &[(&str, &str, &str, &str)] = &[
+        ("chromium", "chromium", "org.chromium.Chromium", "chromium"),
+        ("chrome", "google-chrome", "com.google.Chrome", ""),
+        ("edge", "microsoft-edge", "com.microsoft.Edge", ""),
+        ("brave", "BraveSoftware/Brave-Browser", "com.brave.Browser", "brave"),
+        ("vivaldi", "vivaldi", "com.vivaldi.Vivaldi", ""),
+        ("opera", "opera", "com.opera.Opera", ""),
+    ];
     let lower = browser_path.to_ascii_lowercase();
     let home = dirs::home_dir()?;
-    let config = home.join(".config");
-
-    let path = if lower.contains("chrome") && !lower.contains("chromium") {
-        config.join("google-chrome/Default/Bookmarks")
-    } else if lower.contains("chromium") {
-        config.join("chromium/Default/Bookmarks")
-    } else if lower.contains("brave") {
-        config.join("BraveSoftware/Brave-Browser/Default/Bookmarks")
-    } else if lower.contains("vivaldi") {
-        config.join("vivaldi/Default/Bookmarks")
-    } else if lower.contains("opera") {
-        config.join("opera/Default/Bookmarks")
-    } else {
-        return None;
-    };
-
-    if path.exists() { Some(path) } else { None }
+    let (_, profile, flatpak, snap) = PROFILES.iter().find(|(key, ..)| lower.contains(key))?;
+    [
+        home.join(".config").join(profile),
+        home.join(".var/app").join(flatpak).join("config").join(profile),
+        home.join("snap").join(snap).join("common").join(profile),
+        home.join("snap").join(snap).join("current/.config").join(profile),
+    ].iter().map(|p| p.join("Default/Bookmarks")).find(|p| p.exists())
 }
 
 #[cfg(target_os = "macos")]
@@ -318,7 +291,9 @@ fn firefox_places_path() -> Option<PathBuf> {
 #[cfg(target_os = "linux")]
 fn firefox_places_path() -> Option<PathBuf> {
     let home = dirs::home_dir()?;
-    find_firefox_profile(home.join(".mozilla").join("firefox"))
+    // Normal, Snap and Flatpak installs each keep their own.
+    [".mozilla/firefox", "snap/firefox/common/.mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox"]
+        .iter().find_map(|p| find_firefox_profile(home.join(p)))
 }
 
 #[cfg(target_os = "macos")]
@@ -353,6 +328,7 @@ mod tests {
 
     #[test]
     fn browser_candidates_returns_vec_without_panic() {
+        #[cfg(not(target_os = "linux"))]
         let _ = browser_candidates();
     }
 

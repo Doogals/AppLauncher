@@ -18,6 +18,8 @@ function urlHostname(url) {
   catch { return url; }
 }
 
+const IS_LINUX = navigator.userAgent.includes('Linux');
+
 const BROWSER_NAMES = {
   'chrome.exe': 'Chrome', 'msedge.exe': 'Edge', 'brave.exe': 'Brave',
   'firefox.exe': 'Firefox', 'opera.exe': 'Opera', 'operagx.exe': 'Opera GX',
@@ -28,7 +30,7 @@ function browserDisplayName(item) {
   if (item.browser_name) return item.browser_name;
   if (!item.path) return 'Browser';
   const exe = item.path.replace(/.*[/\\]/, '').toLowerCase();
-  return BROWSER_NAMES[exe] || exe.replace(/\.exe$/i, '');
+  return BROWSER_NAMES[exe] || exe.replace(/\.(exe|desktop)$/i, '');
 }
 
 // Inline SVG instead of an emoji glyph — the pencil emoji rendered tiny and
@@ -93,7 +95,7 @@ async function duplicateItem(item) {
 function fallbackDisplayName(path) {
   if (!path) return '';
   const base = path.replace(/[/\\]+$/, '').replace(/.*[/\\]/, '');
-  return base.replace(/\.(exe|lnk|bat|cmd|ps1|sh)$/i, '') || path;
+  return base.replace(/\.(exe|lnk|bat|cmd|ps1|sh|desktop)$/i, '') || path;
 }
 
 // Used by the suggested-apps bar to route browsers through the URL/bookmark
@@ -101,14 +103,23 @@ function fallbackDisplayName(path) {
 function isBrowserPath(path) {
   if (!path) return false;
   const exe = path.replace(/.*[/\\]/, '').toLowerCase();
+  if (IS_LINUX) return /\b(firefox|chrome|chromium|brave|vivaldi|opera|edge)\b/.test(exe.replace(/[_.-]/g, ' '));
   return exe in BROWSER_NAMES;
 }
+
+const LINUX_TERMINALS = new Set([
+  'org.gnome.terminal', 'org.gnome.ptyxis', 'org.kde.konsole', 'debian-xterm', 'com.gexperts.tilix',
+  'x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'mate-terminal', 'tilix',
+  'kitty', 'alacritty', 'xterm',
+]);
 
 // Gates the "Edit Command Line" button — mirrors the Rust-side
 // terminal_shell_kind() in launcher.rs (cmd.exe / powershell.exe / pwsh.exe).
 function isTerminalPath(path) {
   if (!path) return false;
   const exe = path.replace(/.*[/\\]/, '').toLowerCase();
+  // On Linux, in step with is_terminal_app() in linux.rs.
+  if (IS_LINUX) return LINUX_TERMINALS.has(exe.replace(/\.desktop$/, ''));
   return exe === 'cmd.exe' || exe === 'powershell.exe' || exe === 'pwsh.exe';
 }
 
@@ -220,6 +231,7 @@ function dataUrlFor(b64) {
   if (!b64) return '';
   let mime = 'image/png';
   if (b64.startsWith('/9j/')) mime = 'image/jpeg';
+  else if (/^(PHN2Z|PD94bW|PCEt)/.test(b64)) mime = 'image/svg+xml';  // <svg, <?xml, <!--
   else if (b64.startsWith('AAABAA')) mime = 'image/x-icon';
   else if (b64.startsWith('R0lGOD')) mime = 'image/gif';
   return `data:${mime};base64,${b64}`;
@@ -491,7 +503,7 @@ async function refreshSuggestionsInBackground() {
     const updated = [...newItems, ...surviving];
 
     const changed = newItems.length > 0 || surviving.length !== cached.length;
-    if (changed) {
+    if (changed || suggestedAppsCache === null) {   // null: the spinner is still up
       suggestedAppsCache = updated;
       paintSuggestedBar();
     }
@@ -2027,7 +2039,7 @@ function buildExpandPanel(item, idx) {
     panel.appendChild(runRow);
   }
 
-  if (item.item_type === 'app') {
+  if (item.item_type === 'app' && !IS_LINUX) {
     const adminRow = document.createElement('div');
     adminRow.className = 'item-expand-row';
     const checked = item.run_as_admin ? 'checked' : '';
@@ -2755,7 +2767,8 @@ function renderAddButtons(groups) {
 function detectItemType(path) {
   const ext = path.split('.').pop().toLowerCase();
   if (ext === 'exe') return 'app';
-  if (['bat', 'cmd', 'ps1'].includes(ext)) return 'script';
+  if (IS_LINUX && ext === 'desktop') return 'app';
+  if ((IS_LINUX ? ['sh', 'bash'] : ['bat', 'cmd', 'ps1']).includes(ext)) return 'script';
   return 'file';
 }
 

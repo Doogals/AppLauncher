@@ -1,5 +1,11 @@
 mod config;
 mod launcher;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_windows;
+#[cfg(target_os = "linux")]
+mod x11;
 mod license;
 mod machine_id;
 mod analytics;
@@ -28,7 +34,7 @@ struct LayoutDesktops(Mutex<HashMap<String, Vec<u8>>>);
 
 #[tauri::command]
 fn open_url(url: String) {
-    let _ = open::that(url);
+    let _ = launcher::open_target(&url);
 }
 
 #[tauri::command]
@@ -37,6 +43,8 @@ async fn download_and_install_update(app: tauri::AppHandle) -> Result<(), String
     let update = updater.check().await.map_err(|e| e.to_string())?;
     if let Some(update) = update {
         update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        linux::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
         app.restart();
     }
     Ok(())
@@ -75,7 +83,10 @@ fn shift_key_held() -> bool {
     unsafe { (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0 }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+use x11::shift_held as shift_key_held;
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn shift_key_held() -> bool {
     false
 }
@@ -226,7 +237,7 @@ async fn launch_group(group_id: String, app: tauri::AppHandle) -> Result<(), Str
         if let Some(old) = app2.get_webview_window("launch-overlay") {
             let _ = old.close();
         }
-        let _ = tauri::WebviewWindowBuilder::new(
+        let _built = tauri::WebviewWindowBuilder::new(
             &app2,
             "launch-overlay",
             tauri::WebviewUrl::App(url.into()),
@@ -239,6 +250,8 @@ async fn launch_group(group_id: String, app: tauri::AppHandle) -> Result<(), Str
         .always_on_top(true)
         .skip_taskbar(true)
         .build();
+        #[cfg(target_os = "linux")]
+        if let Ok(w) = _built { fix_size(&w, 320.0, 112.0); }
     });
 
     // Run the blocking launch on a thread-pool thread so the main thread
@@ -332,7 +345,7 @@ pub(crate) async fn run_close(app: tauri::AppHandle, group_id: Option<String>) -
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(old) = app2.get_webview_window("close-overlay") { let _ = old.close(); }
-        let _ = tauri::WebviewWindowBuilder::new(&app2, "close-overlay", tauri::WebviewUrl::App(url.into()))
+        let _built = tauri::WebviewWindowBuilder::new(&app2, "close-overlay", tauri::WebviewUrl::App(url.into()))
             .title("")
             .inner_size(320.0, 84.0)
             .center()
@@ -342,10 +355,13 @@ pub(crate) async fn run_close(app: tauri::AppHandle, group_id: Option<String>) -
             .skip_taskbar(true)
             .focused(false)
             .build();
+        #[cfg(target_os = "linux")]
+        if let Ok(w) = _built { fix_size(&w, 320.0, 84.0); }
     });
 
+    let browser = app.state::<AppState>().0.lock().unwrap().preferred_browser.clone();
     let result = tauri::async_runtime::spawn_blocking(move || match group {
-        Some(g) => closer::close_group(&g, &opts),
+        Some(g) => closer::close_group(&g, &opts, browser.as_deref()),
         None => closer::close_all(&opts),
     }).await.map_err(|e| e.to_string());
 
@@ -550,8 +566,8 @@ fn set_preferred_browser(path: String, state: State<AppState>) -> Result<(), Str
 
 #[tauri::command]
 fn activate_license(key: String, state: State<AppState>) -> Result<(), String> {
-    let machine_name = std::env::var("COMPUTERNAME")
-        .unwrap_or_else(|_| "Unknown PC".to_string());
+    let machine_name = machine_id::computer_name()
+        .unwrap_or_else(|| "Unknown PC".to_string());
     // The activation label carries a machine fingerprint, not just the computer
     // name. The Worker reclaims a stale activation by matching this label, and
     // computer names are not unique — without the fingerprint two machines
@@ -1157,6 +1173,23 @@ struct MonitorInfo {
     is_primary: bool,
 }
 
+/// Same order and numbering as linux::monitors, which placement relies on.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn get_monitors(app: tauri::AppHandle) -> Vec<MonitorInfo> {
+    let primary = app.primary_monitor().ok().flatten().map(|m| *m.position());
+    app.available_monitors().unwrap_or_default().iter().enumerate().map(|(i, m)| MonitorInfo {
+        index: i as u32,
+        name: format!("Display {}", i + 1),
+        width: m.size().width as i32,
+        height: m.size().height as i32,
+        x: m.position().x,
+        y: m.position().y,
+        is_primary: primary == Some(*m.position()),
+    }).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 fn get_monitors() -> Vec<MonitorInfo> {
     #[cfg(target_os = "windows")]
@@ -1251,11 +1284,16 @@ fn import_config(state: State<AppState>, app: tauri::AppHandle) -> Result<(), St
 // editor. Opening notepad.exe directly, with the path as an argument,
 // sidesteps the file association entirely and always edits.
 fn open_in_notepad(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return launcher::open_target(path);
+    #[cfg(not(target_os = "linux"))]
+    {
     std::process::Command::new("notepad.exe")
         .arg(path)
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+    }
 }
 
 // Filenames must be valid on Windows and not collide with another item's
@@ -1329,6 +1367,13 @@ fn create_command_file(shell_path: String, label: String) -> Result<String, Stri
              #  IMPORTANT: Save this file (Ctrl+S) before closing Notepad, or\r\n\
              #  your changes will NOT be used the next time this item launches.\r\n\
              # ================================================================\r\n\r\n",
+        #[cfg(target_os = "linux")]
+        launcher::TerminalShell::Bash =>
+            "#!/bin/bash\n\
+             # Lines starting with \"#\" are notes and will not run.\n\
+             #\n\
+             # Write the commands you want to run below, ONE PER LINE, then save\n\
+             # this file. Unsaved changes will not be used.\n\n",
     };
     std::fs::write(&path, header).map_err(|e| e.to_string())?;
     let path_str = path.to_string_lossy().into_owned();
@@ -1388,6 +1433,9 @@ fn import_linked_command_file(picked_path: String, shell_path: String, label: St
     // Anything else (.txt, no extension, etc.) gets imported once into a new
     // app-managed copy, since cmd/PowerShell can't execute it by path otherwise.
     let content = std::fs::read_to_string(&picked_path).map_err(|e| e.to_string())?;
+    // Windows line endings make bash fail on every line.
+    #[cfg(target_os = "linux")]
+    let content = content.replace("\r\n", "\n");
     let dir = config::scripts_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = sanitized_unique_script_path(&dir, &label, shell.script_extension());
@@ -1656,6 +1704,8 @@ fn get_window_frame_rect(window: tauri::WebviewWindow) -> Result<[i32; 4], Strin
         unsafe { GetWindowRect(hwnd.0, &mut rect); }
         Ok([rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]])
     }
+    #[cfg(target_os = "linux")]
+    if let Some(r) = outer_rect(&window) { return Ok(r); }
     #[cfg(not(target_os = "windows"))]
     {
         let pos = window.outer_position().map_err(|e| e.to_string())?;
@@ -1687,6 +1737,8 @@ fn get_all_layout_positions(app: tauri::AppHandle, labels: Vec<String>) -> Vec<[
         labels.iter().map(|label| {
             app.get_webview_window(label)
                 .and_then(|w| {
+                    #[cfg(target_os = "linux")]
+                    if let Some(r) = outer_rect(&w) { return Some(r); }
                     let pos = w.outer_position().ok()?;
                     let size = w.outer_size().ok()?;
                     Some([pos.x, pos.y, size.width as i32, size.height as i32])
@@ -1744,6 +1796,8 @@ fn complete_layout_save(app: tauri::AppHandle, labels: Vec<String>, ld: State<La
     let (positions, virtual_desktops): (Vec<[i32; 4]>, Vec<Option<Vec<u8>>>) = labels.iter().map(|label| {
         let pos = app.get_webview_window(label)
             .and_then(|w| {
+                #[cfg(target_os = "linux")]
+                if let Some(r) = outer_rect(&w) { return Some(r); }
                 let p = w.outer_position().ok()?;
                 let s = w.outer_size().ok()?;
                 Some([p.x, p.y, s.width as i32, s.height as i32])
@@ -1866,11 +1920,26 @@ pub(crate) fn open_config_window_inner(app: tauri::AppHandle, group_id: Option<S
 #[tauri::command]
 fn resize_widget(width: u32, height: u32, app: tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("widget") {
+        #[cfg(target_os = "linux")]
+        fix_size(&window, width as f64, height as f64);
+        #[cfg(not(target_os = "linux"))]
         window
             .set_size(tauri::LogicalSize::new(width as f64, height as f64))
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// GTK ignores the size of a window that isn't resizable and never goes below
+/// 200x200, leaving an invisible area that swallows clicks. So the window is
+/// technically resizable, between limits that allow only this size.
+#[cfg(target_os = "linux")]
+fn fix_size(window: &tauri::WebviewWindow, width: f64, height: f64) {
+    let size = tauri::LogicalSize::new(width, height);
+    let _ = window.set_resizable(true);
+    let _ = window.set_min_size(Some(size));
+    let _ = window.set_max_size(Some(size));
+    let _ = window.set_size(size);
 }
 
 /// The running build's version, e.g. "0.6.0". Read from CARGO_PKG_VERSION at
@@ -2246,7 +2315,17 @@ async fn commit_detach(group_id: String, app: tauri::AppHandle) -> Result<(), St
                     }
                 }
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(target_os = "linux")]
+            {
+                let size = win.outer_size().unwrap_or(tauri::PhysicalSize::new(120, 80));
+                if let Ok(c) = app.cursor_position() {
+                    let at = tauri::PhysicalPosition::new(c.x as i32 - size.width as i32 / 2, c.y as i32 - size.height as i32 / 2);
+                    let _ = win.set_position(at);
+                }
+                let _ = win.show();
+                if x11::left_button_held() { let _ = win.start_dragging(); }
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "linux")))]
             {
                 let _ = win.show();
             }
@@ -2318,7 +2397,9 @@ fn is_mouse_left_pressed() -> bool {
         // VK_LBUTTON = 0x01; high bit set means currently pressed.
         (unsafe { GetAsyncKeyState(0x01) } as u16 & 0x8000) != 0
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return x11::left_button_held();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     false
 }
 
@@ -2341,6 +2422,9 @@ fn save_detached_position(group_id: String, x: i32, y: i32, app: tauri::AppHandl
 #[tauri::command]
 fn resize_detached_group(group_id: String, width: u32, height: u32, app: tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(&detached_group_label(&group_id)) {
+        #[cfg(target_os = "linux")]
+        fix_size(&win, width as f64, height as f64);
+        #[cfg(not(target_os = "linux"))]
         win.set_size(tauri::LogicalSize::new(width as f64, height as f64))
             .map_err(|e| e.to_string())?;
     }
@@ -3057,12 +3141,13 @@ fn run_startup_groups(app: tauri::AppHandle) {
 
 #[cfg(target_os = "linux")]
 fn register_autostart(exe_path: &str) {
+    let exe_path = linux::own_path(exe_path);
     let Some(config_dir) = dirs::config_dir() else { return };
     let autostart_dir = config_dir.join("autostart");
     let _ = std::fs::create_dir_all(&autostart_dir);
     let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=TakeOff\nExec={}\nHidden=false\nNoDisplay=false\nX-GNOME-Autostart-enabled=true\n",
-        exe_path
+        "[Desktop Entry]\nType=Application\nName=TakeOff\nExec=\"{}\" {}\nHidden=false\nNoDisplay=false\nX-GNOME-Autostart-enabled=true\n",
+        exe_path, AUTOSTART_FLAG
     );
     let _ = std::fs::write(autostart_dir.join("app-launcher.desktop"), desktop);
 }
@@ -3186,7 +3271,40 @@ fn is_widget_in_front(window: &tauri::WebviewWindow) -> bool {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+/// The X11 window number of one of our own windows.
+#[cfg(target_os = "linux")]
+fn x11_id(window: &tauri::WebviewWindow) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(h) => Some(h.window as u32),
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        _ => None,
+    }
+}
+
+/// Where a window is, title bar included: the same measure placement uses.
+#[cfg(target_os = "linux")]
+fn outer_rect(window: &tauri::WebviewWindow) -> Option<[i32; 4]> {
+    let r = x11::rect(x11_id(window)?)?;
+    Some([r.x, r.y, r.w, r.h])
+}
+
+#[cfg(target_os = "linux")]
+fn is_widget_in_front(window: &tauri::WebviewWindow) -> bool {
+    x11_id(window).map_or(true, |id| !x11::is_covered(id))
+}
+
+#[cfg(target_os = "linux")]
+fn bring_widget_to_front(window: &tauri::WebviewWindow) {
+    if let Some(id) = x11_id(window) { x11::raise_or_lower(id, true); }
+}
+
+#[cfg(target_os = "linux")]
+fn send_widget_to_back(window: &tauri::WebviewWindow) {
+    if let Some(id) = x11_id(window) { x11::raise_or_lower(id, false); }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn is_widget_in_front(_window: &tauri::WebviewWindow) -> bool {
     true
 }
@@ -3309,11 +3427,40 @@ fn bring_widget_to_view(app: &tauri::AppHandle) {
     *state.0.lock().unwrap() = config;
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn bring_widget_to_view(app: &tauri::AppHandle) {
+    let Some(widget) = app.get_webview_window("widget") else { return };
+    let monitors = app.available_monitors().unwrap_or_default();
+    let cursor = app.cursor_position().unwrap_or_default();
+    let monitor = monitors.iter().find(|m| {
+        let (p, s) = (m.position(), m.size());
+        cursor.x >= p.x as f64 && cursor.x < p.x as f64 + s.width as f64
+            && cursor.y >= p.y as f64 && cursor.y < p.y as f64 + s.height as f64
+    }).or(monitors.first());
+    let _ = widget.show();
+    if let (Some(id), Some(d)) = (x11_id(&widget), x11::current_desktop()) { x11::move_to_desktop(id, d); }
+    if let Some(m) = monitor {
+        let size = widget.outer_size().unwrap_or(tauri::PhysicalSize::new(400, 80));
+        let x = m.position().x + (m.size().width as i32 - size.width as i32) / 2;
+        let y = m.position().y + (m.size().height as i32 - size.height as i32) / 2;
+        let _ = widget.set_position(tauri::PhysicalPosition::new(x, y));
+        let state = app.state::<AppState>();
+        let mut config = state.0.lock().unwrap().clone();
+        config.widget_x = Some(x);
+        config.widget_y = Some(y);
+        let _ = config::save_config(&config);
+        *state.0.lock().unwrap() = config;
+    }
+    let _ = widget.set_focus();
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn bring_widget_to_view(_app: &tauri::AppHandle) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    linux::prepare_environment();
     let config = config::load_config();
 
     // ── Single-instance guard (everyone) ──────────────────────────────────────
@@ -3408,6 +3555,8 @@ pub fn run() {
         // on exit. Do NOT call CloseHandle — that would free the mutex and let
         // a second instance start.
     }
+    #[cfg(target_os = "linux")]
+    let Some(instance) = linux::claim_single_instance() else { return };
     // ─────────────────────────────────────────────────────────────────────────
 
     tauri::Builder::default()
@@ -3427,6 +3576,12 @@ pub fn run() {
                 std::process::id()
             ));
 
+            #[cfg(target_os = "linux")]
+            {
+                let app = app.handle().clone();
+                linux::on_second_launch(instance, move || bring_widget_to_view(&app));
+            }
+
             // Global menu event handler — handles tray menu AND popup context menus
             app.on_menu_event(|app, event| {
                 let id = event.id().as_ref();
@@ -3437,7 +3592,7 @@ pub fn run() {
                     // Re-checks live state at click time (cheap, and avoids any
                     // staleness between when the menu opened and now).
                     if let Some(window) = app.get_webview_window("widget") {
-                        #[cfg(target_os = "windows")]
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
                         {
                             if is_widget_in_front(&window) {
                                 send_widget_to_back(&window);
@@ -3588,7 +3743,7 @@ pub fn run() {
                         let _ = window.emit("context-menu:share", ());
                     }
                 } else if id == "ctx-upgrade" {
-                    let _ = open::that("https://tonictechapps.lemonsqueezy.com/checkout/buy/692bf539-a89a-4ff8-9da7-5c93507c21af");
+                    let _ = launcher::open_target("https://tonictechapps.lemonsqueezy.com/checkout/buy/692bf539-a89a-4ff8-9da7-5c93507c21af");
                 } else if id == "reattach-all" {
                     let app2 = app.clone();
                     tauri::async_runtime::spawn(async move {

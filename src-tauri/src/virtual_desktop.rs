@@ -103,7 +103,9 @@ pub fn get_window_virtual_desktop(hwnd: *mut std::ffi::c_void) -> Option<Vec<u8>
         if hr != 0 { return None; }
         Some(guid.to_vec())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::x11::window_desktop(hwnd as usize as u32).map(crate::linux_windows::desktop_id);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     None
 }
 
@@ -123,7 +125,9 @@ pub fn move_window_to_virtual_desktop(hwnd: *mut std::ffi::c_void, guid: &[u8]) 
         com::destroy_vdm(vdm, inited);
         hr == 0
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux_windows::desktop_index(guid).map(|i| crate::x11::move_to_desktop(hwnd as usize as u32, i)).is_some();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     false
 }
 
@@ -143,7 +147,10 @@ pub fn get_virtual_desktops() -> Vec<VirtualDesktop> {
         }
         return desktops;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::x11::desktops().into_iter().enumerate()
+        .map(|(i, name)| VirtualDesktop { index: i as u32, guid: crate::linux_windows::desktop_id(i as u32), name }).collect();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     return vec![];
 }
 
@@ -151,7 +158,9 @@ pub fn get_virtual_desktops() -> Vec<VirtualDesktop> {
 pub fn get_current_virtual_desktop_guid() -> Option<Vec<u8>> {
     #[cfg(target_os = "windows")]
     return get_current_vd_windows();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::x11::current_desktop().map(crate::linux_windows::desktop_id);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     return None;
 }
 
@@ -164,7 +173,9 @@ pub fn switch_virtual_desktop(from_guid: &[u8], to_guid: &[u8]) -> bool {
     if from_guid == to_guid { return true; }
     #[cfg(target_os = "windows")]
     return switch_vd_windows(from_guid, to_guid);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux_windows::desktop_index(to_guid).map(crate::x11::switch_desktop).is_some();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { let _ = (from_guid, to_guid); false }
 }
 

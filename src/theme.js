@@ -10,5 +10,10 @@ export function applyTheme(dark) {
   localStorage.setItem('theme', theme);
 }
 
+// Wording that differs on Linux: <span data-linux="Linux text">Windows text</span>
+if (navigator.userAgent.includes('Linux')) {
+  document.querySelectorAll('[data-linux]').forEach(el => { el.textContent = el.dataset.linux; });
+}
+
 invoke('get_dark_mode').then(applyTheme).catch(() => {});
 listen('theme-changed', ({ payload }) => applyTheme(payload));

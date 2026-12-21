@@ -816,6 +816,11 @@ pub(crate) fn handler_exe_for(path: &str) -> Option<String> {
     if is_shared_host(&exe) || exe == "rundll32.exe" || exe == "openwith.exe" { None } else { Some(exe) }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn handler_exe_for(_path: &str) -> Option<String> {
+    None
+}
+
 // A borderless popup with no title bar: the shape of a splash screen
 // (Outlook, OneNote, Office in general, many games and launchers).
 #[cfg(target_os = "windows")]
@@ -1126,6 +1131,8 @@ fn set_cursor_to_monitor_center(monitor_idx: u32) {
 pub enum TerminalShell {
     Cmd,
     PowerShell,
+    #[cfg(target_os = "linux")]
+    Bash,
 }
 
 impl TerminalShell {
@@ -1133,6 +1140,8 @@ impl TerminalShell {
         match self {
             TerminalShell::Cmd => "bat",
             TerminalShell::PowerShell => "ps1",
+            #[cfg(target_os = "linux")]
+            TerminalShell::Bash => "sh",
         }
     }
 }
@@ -1143,6 +1152,8 @@ impl TerminalShell {
 /// Command Line" flow (to decide the right script extension / detect whether
 /// a linked file already matches and can be used as-is).
 pub fn terminal_shell_kind(path: &str) -> Option<TerminalShell> {
+    #[cfg(target_os = "linux")]
+    if crate::linux::is_terminal_app(path) { return Some(TerminalShell::Bash); }
     let name = std::path::Path::new(path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -1155,6 +1166,7 @@ pub fn terminal_shell_kind(path: &str) -> Option<TerminalShell> {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn is_chromium_based(path: &str) -> bool {
     let name = std::path::Path::new(path)
         .file_name()
@@ -1209,6 +1221,20 @@ fn collect_browser_urls(
 //
 // Non-Chromium browsers (Firefox et al.) handle a multi-URL command line
 // correctly, so they keep the single-invocation path.
+#[cfg(target_os = "linux")]
+fn open_urls_in_browser(browser: &str, urls: &[String]) -> Result<(), String> {
+    crate::linux::open_in_browser(browser, urls).map(|_| ())
+}
+
+/// Opens a file, folder or address with whatever the user has set for it.
+pub(crate) fn open_target(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::open_path(target).map(|_| ());
+    #[cfg(not(target_os = "linux"))]
+    return open::that(target).map_err(|e| format!("Failed to open '{}': {}", target, e));
+}
+
+#[cfg(not(target_os = "linux"))]
 fn open_urls_in_browser(browser: &str, urls: &[String]) -> Result<(), String> {
     if urls.is_empty() {
         return Ok(());
@@ -1234,6 +1260,7 @@ fn open_urls_in_browser(browser: &str, urls: &[String]) -> Result<(), String> {
 // The initial pause lets a cold-starting browser finish coming up — handing it
 // more URLs before its window exists gets them dropped. Failures are logged and
 // skipped rather than aborting: losing one tab shouldn't fail the whole launch.
+#[cfg(not(target_os = "linux"))]
 fn open_extra_tabs(browser: &str, urls: &[String]) {
     use std::thread;
     use std::time::Duration;
@@ -1434,6 +1461,45 @@ pub fn launch_group_with_handle(group_id: &str, config: &AppConfig, app: tauri::
     launch_group_inner(group_id, config, Some(app))
 }
 
+/// Linux: windows are moved to their workspace after opening, so unlike Windows
+/// there are no desktop batches and no switching the user's view around.
+#[cfg(target_os = "linux")]
+fn launch_items(group: &crate::config::Group, config: &AppConfig, app: &Option<tauri::AppHandle>) {
+    let preferred = config.preferred_browser.as_deref();
+    crate::linux_windows::begin_launch();
+    let tabbed = |i: &Item| i.item_type == ItemType::Url && i.launch_x.is_none() && i.launch_virtual_desktop.is_none();
+    let run = |name: String, item: &Item| {
+        emit_progress(app, &format!("Launching {}…", name));
+        crate::debug_log::write_debug_log(&format!("LAUNCH item type={:?} path={:?}", item.item_type, item.path));
+        let started = crate::linux_windows::launch(&group.id, item, preferred, || crate::linux::start_item(item, preferred));
+        if let Err(e) = started {
+            crate::debug_log::write_debug_log(&format!("LAUNCH item failed: {}", e));
+            emit_progress(app, &format!("Skipped {} — {}", name, e));
+        }
+    };
+    for item in group.items.iter().filter(|i| !tabbed(i)) {
+        if check_abort() {
+            ABORT_LAUNCH.store(false, Ordering::SeqCst);
+            emit_progress(app, "Launch aborted.");
+            return;
+        }
+        run(item_display_name(item), item);
+    }
+    // Websites with no place of their own open as tabs of one window per browser.
+    let mut browsers: Vec<Item> = Vec::new();
+    for item in group.items.iter().filter(|i| tabbed(i)) {
+        let urls = if item.urls.is_empty() { item.value.iter().cloned().collect() } else { item.urls.clone() };
+        match browsers.iter_mut().find(|b| b.path == item.path) {
+            Some(b) => b.urls.extend(urls),
+            None => browsers.push(Item { urls, ..item.clone() }),
+        }
+    }
+    for item in &browsers {
+        run(format!("{} website{}", item.urls.len(), if item.urls.len() == 1 { "" } else { "s" }), item);
+    }
+}
+
+#[cfg_attr(target_os = "linux", allow(unreachable_code))]
 fn launch_group_inner(group_id: &str, config: &AppConfig, app: Option<tauri::AppHandle>) -> Result<(), String> {
     let group = config
         .groups
@@ -1451,6 +1517,11 @@ fn launch_group_inner(group_id: &str, config: &AppConfig, app: Option<tauri::App
     clear_claimed_hwnds();
     *current_launch_group().lock().unwrap() = Some(group_id.to_string());
     let _launching = LaunchingGuard::new();
+    #[cfg(target_os = "linux")]
+    {
+        launch_items(group, config, &app);
+        return Ok(());
+    }
     #[cfg(target_os = "windows")]
     let windows_before = collect_visible_hwnds();
 
@@ -1781,7 +1852,7 @@ fn launch_group_inner(group_id: &str, config: &AppConfig, app: Option<tauri::App
     }
 
     for url in &fallback_urls {
-        open::that(url).map_err(|e| format!("Failed to open URL '{}': {}", url, e))?;
+        open_target(url)?;
     }
 
     #[cfg(target_os = "windows")]
@@ -1790,6 +1861,12 @@ fn launch_group_inner(group_id: &str, config: &AppConfig, app: Option<tauri::App
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<(), String> {
+    crate::linux::start_item(item, preferred_browser.as_deref()).map(|_| ())
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn launch_item(item: &Item, preferred_browser: &Option<String>) -> Result<(), String> {
     match &item.item_type {
         ItemType::App => {

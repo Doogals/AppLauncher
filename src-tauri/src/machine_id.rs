@@ -173,9 +173,22 @@ fn machine_guid() -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn machine_guid() -> Option<String> {
+    crate::linux::machine_id()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn machine_guid() -> Option<String> {
     None
+}
+
+/// This PC's name, as its owner knows it.
+pub fn computer_name() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::computer_name();
+    #[cfg(not(target_os = "linux"))]
+    return std::env::var("COMPUTERNAME").ok();
 }
 
 /// Short, stable, machine-unique identifier — 8 lowercase hex characters.
@@ -191,14 +204,14 @@ pub fn machine_fingerprint() -> String {
         return format!("{:08x}", fnv1a_64(guid.as_bytes()) & 0xFFFF_FFFF);
     }
     // Last resort — no worse than the old computer-name-only behaviour.
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".to_string());
+    let name = computer_name().unwrap_or_else(|| "unknown".to_string());
     format!("{:08x}", fnv1a_64(name.as_bytes()) & 0xFFFF_FFFF)
 }
 
 /// The label sent to Lemon Squeezy as `instance_name`. Human-readable so the
 /// dashboard stays legible, with the fingerprint appended for uniqueness.
 pub fn activation_label() -> String {
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Unknown PC".to_string());
+    let name = computer_name().unwrap_or_else(|| "Unknown PC".to_string());
     format!("{} [{}]", name, machine_fingerprint())
 }
 

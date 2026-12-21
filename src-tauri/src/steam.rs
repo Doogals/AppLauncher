@@ -10,7 +10,9 @@ pub struct SteamGame {
 pub fn get_steam_path() -> Option<String> {
     #[cfg(target_os = "windows")]
     return get_steam_path_windows();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux::steam_path();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     return None;
 }
 

@@ -60,7 +60,9 @@ pub fn close_all(opts: &CloseOptions) -> usize {
         ));
         return close_windows(targets, |_| true, opts.force);
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux_windows::close_all(opts);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { let _ = opts; 0 }
 }
 
@@ -75,9 +77,13 @@ pub fn close_all(opts: &CloseOptions) -> usize {
 ///
 /// The last two share their process with the user's other work, so they are
 /// never force-killed.
-pub fn close_group(group: &Group, opts: &CloseOptions) -> usize {
+///
+/// `preferred_browser` is only needed on Linux: Windows recognises websites by the
+/// windows it opened, without asking which browser they belong to.
+pub fn close_group(group: &Group, opts: &CloseOptions, preferred_browser: Option<&str>) -> usize {
     #[cfg(target_os = "windows")]
     {
+        let _ = preferred_browser;
         let rules: Vec<Rule> = group.items.iter().filter_map(rule_for_item).collect();
         let titles: Vec<TitleRule> = group.items.iter().filter_map(title_rule_for_item).collect();
         let tracked = crate::launcher::windows_opened_for_group(&group.id);
@@ -98,8 +104,10 @@ pub fn close_group(group: &Group, opts: &CloseOptions) -> usize {
         ));
         return close_windows(targets, |w| owned_by_item.contains(&w.hwnd), opts.force);
     }
-    #[cfg(not(target_os = "windows"))]
-    { let _ = (group, opts); 0 }
+    #[cfg(target_os = "linux")]
+    return crate::linux_windows::close_group(group, opts, preferred_browser);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    { let _ = (group, opts, preferred_browser); 0 }
 }
 
 /// Ids of the groups whose items are ALL open right now, however they were
@@ -133,7 +141,9 @@ pub fn open_groups(groups: &[Group], preferred_browser: Option<&str>) -> Vec<Str
             each_gets_its_own(&candidates)
         }).map(|g| g.id.clone()).collect();
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux_windows::open_groups(groups, preferred_browser);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { let _ = (groups, preferred_browser); vec![] }
 }
 
@@ -155,7 +165,7 @@ pub(crate) fn window_items(items: &[Item]) -> Vec<&Item> {
 /// Can every item be given a DIFFERENT window? `candidates[i]` lists the windows
 /// item i could be. Without this, one Command Prompt would satisfy a group that
 /// holds two. (Bipartite matching by augmenting paths; lists are tiny.)
-fn each_gets_its_own(candidates: &[Vec<usize>]) -> bool {
+pub(crate) fn each_gets_its_own(candidates: &[Vec<usize>]) -> bool {
     fn place(i: usize, c: &[Vec<usize>], seen: &mut Vec<usize>, owner: &mut std::collections::HashMap<usize, usize>) -> bool {
         for &w in &c[i] {
             if seen.contains(&w) { continue; }
@@ -293,7 +303,9 @@ pub fn preview_all(opts: &CloseOptions) -> Vec<String> {
     {
         return app_windows(&opts.desktops).iter().map(|w| format!("{} | {}", w.exe, w.title)).collect();
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux_windows::preview_all(opts);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     { let _ = opts; vec![] }
 }
 

@@ -12,7 +12,9 @@ pub(crate) fn split_icon_ref(s: &str) -> Option<(String, i32)> {
 pub fn get_file_icon(path: String) -> Option<String> {
     #[cfg(target_os = "windows")]
     return get_file_icon_windows(&path);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux::get_file_icon(&path);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     return None;
 }
 
@@ -282,7 +284,7 @@ fn get_file_icon_windows_inner(path: &str) -> Option<String> {
     Some(base64_encode(&png_bytes))
 }
 
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);

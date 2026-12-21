@@ -330,6 +330,19 @@ that are easy to get wrong:
 Deferred: Explorer folder paths via `IShellWindows`; best-effort browser URL
 capture via UI Automation.
 
+## Linux (`linux.rs`, `linux_windows.rs`, `x11.rs`)
+
+Works on X11 desktops; Wayland is limited. Status, what is untested and how to release:
+`docs/superpowers/plans/2026-12-20-linux-port.md`. Linux code stays in those files
+behind `cfg`; Windows behaviour must not change. Unlike Windows, `cargo test` runs.
+
+- Start programs only through `linux.rs`. It strips the AppImage's own environment,
+  which would break other apps, and collects exit codes so no zombies pile up.
+- GTK ignores the size of non-resizable windows (minimum 200x200, invisible but
+  swallowing clicks). Any smaller window needs `fix_size()`.
+- `is_terminal_app()` in Rust and `LINUX_TERMINALS` in `config.js` must match.
+- Wording that differs: `<span data-linux="...">`, swapped in by `theme.js`.
+
 ## Plan docs
 
 `docs/superpowers/plans/` holds design docs for larger features, written before
