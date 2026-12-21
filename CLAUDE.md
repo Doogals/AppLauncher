@@ -275,9 +275,18 @@ Also on the widget / group right-click menus. A "Closing…" popup
   `conhost.exe` are never killed, and Windows' own processes are never touched.
 - **Close Group matching:** App → exact exe path (Squirrel `Update.exe` → any
   exe in its folder), Store → AUMID, Steam → exe inside the game's install dir.
-  Browsers, files, folders and scripts share processes with unrelated work, so
-  only windows TakeOff itself placed for the group are closed (in-memory, lost
-  on restart, and only items with a saved position) — never force-killed.
+  Files, folders and cmd/PowerShell → window title (`TitleRule`; never a browser
+  window). Websites → only windows TakeOff opened for the group (in-memory, lost
+  on restart). Title and tracked matches are never force-killed.
+- **Group button becomes Close (`src/group-button.js`)** when every item is open,
+  however it was opened. `watch_open_groups` polls once a second and emits
+  `open-groups-changed`. `closer::open_groups` must use the SAME matching and
+  desktop filter as `close_group`, or the button offers a close that does
+  nothing. Unrecognisable item = not open = button still launches. Each item
+  needs its own window. Frozen during a launch/close, and clicks within 700ms of
+  a flip are ignored, so a double click on Launch can't close the group.
+- **Test consoles:** a dev build started with stdin redirected makes launched
+  cmd windows exit instantly; start it with a real (hidden) console.
 - **Desktop filter:** with specific desktops chosen, a window whose desktop
   can't be read (pinned ones) is NOT closed.
 - **Hotkeys:** `register_hotkeys` unregisters all and re-registers show/hide,

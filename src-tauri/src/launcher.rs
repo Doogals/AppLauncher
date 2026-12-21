@@ -153,6 +153,51 @@ pub(crate) fn windows_opened_for_group(group_id: &str) -> Vec<usize> {
     group_windows().lock().unwrap().get(group_id).cloned().unwrap_or_default()
 }
 
+/// Launches in progress. The widget's Close buttons are frozen meanwhile: a
+/// button that flipped to Close halfway through would turn an impatient second
+/// click on Launch into closing everything.
+static LAUNCHING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn is_launching() -> bool {
+    LAUNCHING.load(Ordering::SeqCst) > 0
+}
+
+struct LaunchingGuard;
+impl LaunchingGuard {
+    fn new() -> Self { LAUNCHING.fetch_add(1, Ordering::SeqCst); LaunchingGuard }
+}
+impl Drop for LaunchingGuard {
+    fn drop(&mut self) { LAUNCHING.fetch_sub(1, Ordering::SeqCst); }
+}
+
+/// Placed items record their own windows. Items with no saved position are never
+/// followed, so without this a website, folder or terminal among them could not
+/// be recognised later. Takes at most one new window per such item.
+#[cfg(target_os = "windows")]
+fn record_unplaced_windows(group: &crate::config::Group, preferred_browser: Option<String>, before: std::collections::HashSet<usize>) {
+    let mut waiting: Vec<Item> = crate::closer::window_items(&group.items).into_iter()
+        .filter(|i| i.launch_x.is_none() && !matches!(i.item_type, ItemType::Uwp | ItemType::Steam))
+        .cloned().collect();
+    if waiting.is_empty() { return; }
+    let gid = Some(group.id.clone());
+    std::thread::spawn(move || {
+        for _ in 0..40 {
+            for h in collect_visible_hwnds() {
+                if before.contains(&h) || !is_real_app_window(h) { continue; }
+                if group_windows().lock().unwrap().values().any(|l| l.contains(&h)) { continue; }
+                if belongs_to_other_watch(h, 0) { continue; }
+                let Some(exe) = get_hwnd_exe(h) else { continue };
+                if let Some(i) = waiting.iter().position(|it| crate::closer::could_host(it, preferred_browser.as_deref(), &exe)) {
+                    record_group_window(&gid, h);
+                    waiting.remove(i);
+                }
+            }
+            if waiting.is_empty() { return; }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    });
+}
+
 // ── Snapshot-based window positioning (Windows only) ─────────────────────────
 //
 // Snapshot all visible HWNDs before launch, then poll for any new HWND that
@@ -747,7 +792,7 @@ fn apply_window_placement(found: usize, x: i32, y: i32, w: Option<u32>, h: Optio
 // for programs. None when unknown, or when it is a shared host that would match
 // unrelated windows.
 #[cfg(target_os = "windows")]
-fn handler_exe_for(path: &str) -> Option<String> {
+pub(crate) fn handler_exe_for(path: &str) -> Option<String> {
     let p = std::path::Path::new(path);
     let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
     if ext == "exe" {
@@ -1405,6 +1450,9 @@ fn launch_group_inner(group_id: &str, config: &AppConfig, app: Option<tauri::App
     #[cfg(target_os = "windows")]
     clear_claimed_hwnds();
     *current_launch_group().lock().unwrap() = Some(group_id.to_string());
+    let _launching = LaunchingGuard::new();
+    #[cfg(target_os = "windows")]
+    let windows_before = collect_visible_hwnds();
 
     // Read current desktop once and track it manually throughout the launch sequence.
     // Re-reading from the registry mid-sequence returns stale data — the registry lags
@@ -1735,6 +1783,9 @@ fn launch_group_inner(group_id: &str, config: &AppConfig, app: Option<tauri::App
     for url in &fallback_urls {
         open::that(url).map_err(|e| format!("Failed to open URL '{}': {}", url, e))?;
     }
+
+    #[cfg(target_os = "windows")]
+    record_unplaced_windows(group, config.preferred_browser.clone(), windows_before);
 
     Ok(())
 }

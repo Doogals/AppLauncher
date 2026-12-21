@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen, emitTo } from '@tauri-apps/api/event';
+import { fillGroupButton, clickGroupButton, trackOpenGroups } from './group-button.js';
 
 const params  = new URLSearchParams(window.location.search);
 const groupId = params.get('id');
@@ -67,20 +68,11 @@ async function render() {
   const btn = document.createElement('div');
   btn.className = 'group-btn';
   if (group.color) btn.style.setProperty('--group-color', group.color);
-  btn.innerHTML = `<span class="icon">${group.icon}</span><span class="label">${group.name}</span>`;
-  btn.addEventListener('click', () => {
-    invoke('launch_group', { groupId: group.id }).catch(() => {});
-  });
+  fillGroupButton(btn, group);
+  btn.addEventListener('click', () => clickGroupButton(btn));
   widget.appendChild(btn);
 
-  // Size the window to fit the single button (same math as widget.js render).
-  await new Promise(resolve => requestAnimationFrame(resolve));
-  const w = PAD + btn.offsetWidth;
-  const h = btn.offsetHeight;
-  winW = Math.ceil(w);
-  winH = Math.ceil(h);
-  await invoke('resize_detached_group', { groupId, width: winW, height: winH })
-    .catch(() => {});
+  await fitWindow();
 
   // Tell the widget this window is fully rendered (first render only).
   // The widget uses this signal to commit the pre-created hidden window or
@@ -91,7 +83,21 @@ async function render() {
   }
 }
 
+// Size the window to fit the single button (same math as widget.js render).
+async function fitWindow() {
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  const btn = widget.querySelector('.group-btn');
+  if (!btn) return;
+  const w = PAD + btn.offsetWidth;
+  const h = btn.offsetHeight;
+  winW = Math.ceil(w);
+  winH = Math.ceil(h);
+  await invoke('resize_detached_group', { groupId, width: winW, height: winH })
+    .catch(() => {});
+}
+
 render();
+trackOpenGroups();
 
 // Re-render when anything changes (name, icon, color).
 listen('groups-updated', () => render());

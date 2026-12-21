@@ -154,6 +154,38 @@ html, body {
 .group-btn .icon { font-size: 1.5rem; line-height: 1; }
 .group-btn .label { font-size: 0.7rem; color: #ccc; white-space: nowrap; }
 
+/* Every item in the group is open: a click now closes them. The button itself
+   is unchanged; a red X is drawn over it from corner to corner. The dark edge
+   keeps the X visible on red or light group colors.
+   Each stroke is its own layer, always there but clipped to nothing, so the X
+   slashes on one stroke at a time and wipes off again. These are transitions,
+   not animations, so redrawing the widget doesn't replay them. */
+.group-btn:not(.add-btn) { position: relative; overflow: hidden; }
+.group-btn:not(.add-btn)::before,
+.group-btn:not(.add-btn)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: center / 100% 100% no-repeat;
+  transition: clip-path 0.24s cubic-bezier(0.65, 0, 0.2, 1);
+}
+.group-btn:not(.add-btn)::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M4 4L96 96' stroke='%23000' stroke-opacity='.55' stroke-width='7' vector-effect='non-scaling-stroke'/%3E%3Cpath d='M4 4L96 96' stroke='%23ff1f35' stroke-width='4.5' vector-effect='non-scaling-stroke'/%3E%3C/g%3E%3C/svg%3E");
+  clip-path: inset(0 100% 0 0);
+  transition-delay: 0.12s;
+}
+.group-btn:not(.add-btn)::after {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M96 4L4 96' stroke='%23000' stroke-opacity='.55' stroke-width='7' vector-effect='non-scaling-stroke'/%3E%3Cpath d='M96 4L4 96' stroke='%23ff1f35' stroke-width='4.5' vector-effect='non-scaling-stroke'/%3E%3C/g%3E%3C/svg%3E");
+  clip-path: inset(0 0 0 100%);
+}
+.group-btn.is-open:not(.add-btn)::before { clip-path: inset(0); transition-delay: 0s; }
+.group-btn.is-open:not(.add-btn)::after  { clip-path: inset(0); transition-delay: 0.2s; }
+@media (prefers-reduced-motion: reduce) {
+  .group-btn:not(.add-btn)::before,
+  .group-btn:not(.add-btn)::after { transition: none; }
+}
+
 .group-btn.drag-placeholder { opacity: 0.3; transition: opacity 0.1s; }
 
 /* Slot shown on the widget bar when a detached group is dragged back over it.

@@ -26,6 +26,7 @@ pub fn start(app: tauri::AppHandle) {
             .route("/close_group/:group_id",  post(close_group_windows))
             .route("/state",                  post(set_state))
             .route("/close/:group_id",        post(do_close_group))
+            .route("/open_groups",            get(get_open_groups))
             .route("/close_all",              post(do_close_all))
             .route("/close_all_preview",      get(close_all_preview))
             .route("/settings",               post(do_settings))
@@ -68,6 +69,9 @@ async fn do_close_group(State(app): State<AppHandle>, Path(group_id): Path<Strin
         Err(e) => Json(serde_json::json!({ "error": e })),
     }
 }
+
+// GET /open_groups — groups whose buttons currently say Close.
+async fn get_open_groups() -> impl IntoResponse { Json(crate::get_open_groups()) }
 
 // POST /close_all — Close All with the saved settings. Closes real windows!
 async fn do_close_all(State(app): State<AppHandle>) -> impl IntoResponse {

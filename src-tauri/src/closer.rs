@@ -9,7 +9,7 @@
 //! never touched at all (see PROTECTED_EXES and is_shell_window): killing
 //! explorer.exe takes the taskbar with it, and the rest are Windows itself.
 
-use crate::config::{Group, ItemType};
+use crate::config::{Group, Item, ItemType};
 
 #[derive(Debug, Clone)]
 pub struct CloseOptions {
@@ -44,6 +44,8 @@ struct Win {
     exe_path: String,
     /// Lowercase file name of the owning exe.
     exe: String,
+    /// Lowercase window title.
+    title: String,
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -67,13 +69,17 @@ pub fn close_all(opts: &CloseOptions) -> usize {
 /// - App items: every window of that exe.
 /// - Store apps: every window with that app's AUMID.
 /// - Steam games: every window whose exe runs from the game's install folder.
-/// - Browsers, files, folders and scripts share their process with the user's
-///   other work, so only the windows TakeOff itself placed for this group are
-///   closed — and those are never force-killed.
+/// - Files, folders and terminals: windows whose title names that item.
+/// - Anything TakeOff itself opened for this group (the only way to recognise a
+///   website's window).
+///
+/// The last two share their process with the user's other work, so they are
+/// never force-killed.
 pub fn close_group(group: &Group, opts: &CloseOptions) -> usize {
     #[cfg(target_os = "windows")]
     {
         let rules: Vec<Rule> = group.items.iter().filter_map(rule_for_item).collect();
+        let titles: Vec<TitleRule> = group.items.iter().filter_map(title_rule_for_item).collect();
         let tracked = crate::launcher::windows_opened_for_group(&group.id);
 
         let mut targets = Vec::new();
@@ -82,7 +88,7 @@ pub fn close_group(group: &Group, opts: &CloseOptions) -> usize {
             if rules.iter().any(|r| r.matches(&w)) {
                 owned_by_item.insert(w.hwnd);
                 targets.push(w);
-            } else if tracked.contains(&w.hwnd) {
+            } else if tracked.contains(&w.hwnd) || titles.iter().any(|t| t.matches(&w)) {
                 targets.push(w);
             }
         }
@@ -96,17 +102,196 @@ pub fn close_group(group: &Group, opts: &CloseOptions) -> usize {
     { let _ = (group, opts); 0 }
 }
 
+/// Ids of the groups whose items are ALL open right now, however they were
+/// opened. The widget turns those groups' buttons into Close buttons, so this
+/// must only count windows `close_group` would actually close: same matching,
+/// same desktop choice. An item that can't be recognised counts as not open,
+/// which leaves the button launching — the harmless way to be wrong.
+pub fn open_groups(groups: &[Group], preferred_browser: Option<&str>) -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        if groups.iter().all(|g| g.items.is_empty()) { return vec![]; }
+        let all = app_windows(&[]);
+        return groups.iter().filter(|g| {
+            if g.items.is_empty() { return false; }
+            let tracked = crate::launcher::windows_opened_for_group(&g.id);
+            let wins: Vec<&Win> = all.iter()
+                .filter(|w| on_selected_desktop(w.hwnd, &g.close_desktops))
+                .collect();
+            let mut candidates = Vec::new();
+            for item in window_items(&g.items) {
+                let rule = rule_for_item(item);
+                let title = title_rule_for_item(item);
+                let found: Vec<usize> = wins.iter().enumerate().filter(|(_, w)| {
+                    rule.as_ref().map_or(false, |r| r.matches(w))
+                        || title.as_ref().map_or(false, |t| t.matches(w))
+                        || (tracked.contains(&w.hwnd) && could_host(item, preferred_browser, &w.exe))
+                }).map(|(i, _)| i).collect();
+                if found.is_empty() { return false; }
+                candidates.push(found);
+            }
+            each_gets_its_own(&candidates)
+        }).map(|g| g.id.clone()).collect();
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (groups, preferred_browser); vec![] }
+}
+
+/// The items that should each have a window. Websites with no saved position or
+/// desktop all open as tabs of ONE window per browser, so they count once.
+pub(crate) fn window_items(items: &[Item]) -> Vec<&Item> {
+    let mut tabbed: Vec<Option<&str>> = Vec::new();
+    items.iter().filter(|i| {
+        if i.item_type != ItemType::Url || i.launch_x.is_some() || i.launch_virtual_desktop.is_some() {
+            return true;
+        }
+        let browser = i.path.as_deref();
+        if tabbed.contains(&browser) { return false; }
+        tabbed.push(browser);
+        true
+    }).collect()
+}
+
+/// Can every item be given a DIFFERENT window? `candidates[i]` lists the windows
+/// item i could be. Without this, one Command Prompt would satisfy a group that
+/// holds two. (Bipartite matching by augmenting paths; lists are tiny.)
+fn each_gets_its_own(candidates: &[Vec<usize>]) -> bool {
+    fn place(i: usize, c: &[Vec<usize>], seen: &mut Vec<usize>, owner: &mut std::collections::HashMap<usize, usize>) -> bool {
+        for &w in &c[i] {
+            if seen.contains(&w) { continue; }
+            seen.push(w);
+            let free = match owner.get(&w).copied() {
+                None => true,
+                Some(other) => place(other, c, seen, owner),
+            };
+            if free { owner.insert(w, i); return true; }
+        }
+        false
+    }
+    let mut owner = std::collections::HashMap::new();
+    (0..candidates.len()).all(|i| place(i, candidates, &mut Vec::new(), &mut owner))
+}
+
+const BROWSER_EXES: &[&str] = &[
+    "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "operagx.exe",
+    "vivaldi.exe", "arc.exe", "chromium.exe", "thorium.exe", "librewolf.exe", "waterfox.exe",
+];
+const TERMINAL_EXES: &[&str] = &[
+    "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
+];
+
+fn file_name_lower(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase()
+}
+
+/// Whether a window TakeOff opened for the group, owned by `exe`, could be this
+/// item's. Tracked windows are recorded per group, not per item, so this stops a
+/// group's browser window from standing in for its missing document.
+pub(crate) fn could_host(item: &Item, preferred_browser: Option<&str>, exe: &str) -> bool {
+    match item.item_type {
+        ItemType::Url => match item.path.as_deref().or(preferred_browser) {
+            Some(b) => file_name_lower(b) == exe,
+            None => BROWSER_EXES.contains(&exe),
+        },
+        ItemType::Folder => exe == "explorer.exe",
+        ItemType::File => match item.path.as_deref().and_then(crate::launcher::handler_exe_for) {
+            Some(h) => h == exe,
+            None => !TERMINAL_EXES.contains(&exe),
+        },
+        ItemType::Script => !item.run_in_terminal || TERMINAL_EXES.contains(&exe),
+        ItemType::App => item.path.as_deref().map_or(false, is_terminal_shell)
+            && TERMINAL_EXES.contains(&exe),
+        // Always recognised by their rule.
+        ItemType::Uwp | ItemType::Steam => false,
+    }
+}
+
+fn is_terminal_shell(path: &str) -> bool {
+    crate::launcher::terminal_shell_kind(path).is_some()
+}
+
+/// Recognises an item by its window title, for items whose program also hosts
+/// unrelated windows. All strings lowercase.
+enum TitleRule {
+    File { path: String, name: String, stem: String, handler: Option<String> },
+    Folder { path: String, name: String },
+    /// A cmd / PowerShell tab: Windows Terminal owns the window, not the shell.
+    Shell(&'static [&'static str]),
+}
+
+fn title_rule_for_item(item: &Item) -> Option<TitleRule> {
+    let path = item.path.as_deref()?;
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    match item.item_type {
+        ItemType::File => {
+            let name = file_name_lower(trimmed);
+            let (stem, ext) = name.rsplit_once('.')?;
+            // The window belongs to whatever these point at, not to them.
+            if matches!(ext, "exe" | "lnk" | "url") { return None; }
+            Some(TitleRule::File {
+                path: trimmed.to_lowercase(),
+                stem: stem.to_string(),
+                handler: crate::launcher::handler_exe_for(path),
+                name: name.clone(),
+            })
+        }
+        ItemType::Folder => Some(TitleRule::Folder { path: trimmed.to_lowercase(), name: file_name_lower(trimmed) }),
+        ItemType::App => match file_name_lower(path).as_str() {
+            "cmd.exe" => Some(TitleRule::Shell(&["command prompt", "cmd.exe"])),
+            "powershell.exe" => Some(TitleRule::Shell(&["windows powershell", "powershell.exe"])),
+            "pwsh.exe" => Some(TitleRule::Shell(&["powershell 7", "pwsh.exe"])),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl TitleRule {
+    /// `packaged`: is the window a Store app's (only asked when it matters)?
+    fn matches_title(&self, title: &str, exe: &str, packaged: impl Fn() -> bool) -> bool {
+        match self {
+            TitleRule::File { path, name, stem, handler } => {
+                // A PDF or HTML file open in a browser is one tab among the
+                // user's others; closing that window would take them all.
+                if BROWSER_EXES.contains(&exe) || exe == "explorer.exe" { return false; }
+                // Editors mark unsaved changes in front of the name.
+                let t = title.trim_start_matches(['*', '●', '•', ' ']);
+                let named = t.contains(path.as_str())
+                    || t.strip_prefix(name.as_str())
+                        .map_or(false, |rest| !rest.starts_with(|c: char| c.is_alphanumeric()));
+                match handler {
+                    // "Report - Word": Office drops the extension when Windows
+                    // hides them. Exactly two parts, or "Report - final - Word"
+                    // would pass for "Report".
+                    Some(h) => h == exe && (named || {
+                        let parts: Vec<&str> = t.split(" - ").collect();
+                        parts.len() == 2 && parts[0].trim() == stem
+                    }),
+                    // Windows names no handler for files opened by Store apps.
+                    None => named && packaged(),
+                }
+            }
+            TitleRule::Folder { path, name } => {
+                if exe != "explorer.exe" { return false; }
+                let t = title.strip_suffix(" - file explorer").unwrap_or(title).trim();
+                !t.is_empty() && (t == name || t.trim_end_matches('\\') == path)
+            }
+            TitleRule::Shell(names) => exe == "windowsterminal.exe" && names.iter().any(|n| title.contains(n)),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn matches(&self, w: &Win) -> bool {
+        self.matches_title(&w.title, &w.exe, || crate::launcher::aumid_for_hwnd(w.hwnd).is_some())
+    }
+}
+
 /// "exe — title" of every window Close All would act on. Debug server only.
 #[cfg(debug_assertions)]
 pub fn preview_all(opts: &CloseOptions) -> Vec<String> {
     #[cfg(target_os = "windows")]
     {
-        extern "system" { fn GetWindowTextW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max: i32) -> i32; }
-        return app_windows(&opts.desktops).iter().map(|w| {
-            let mut buf = [0u16; 256];
-            let n = unsafe { GetWindowTextW(w.hwnd as *mut _, buf.as_mut_ptr(), 256) };
-            format!("{} | {}", w.exe, String::from_utf16_lossy(&buf[..n.max(0) as usize]))
-        }).collect();
+        return app_windows(&opts.desktops).iter().map(|w| format!("{} | {}", w.exe, w.title)).collect();
     }
     #[cfg(not(target_os = "windows"))]
     { let _ = opts; vec![] }
@@ -143,7 +328,7 @@ fn folder_rule(dir: &std::path::Path) -> Rule {
 }
 
 #[cfg(target_os = "windows")]
-fn rule_for_item(item: &crate::config::Item) -> Option<Rule> {
+fn rule_for_item(item: &Item) -> Option<Rule> {
     match item.item_type {
         ItemType::App => {
             let path = item.path.as_ref()?;
@@ -159,11 +344,32 @@ fn rule_for_item(item: &crate::config::Item) -> Option<Rule> {
         ItemType::Uwp => item.path.clone().map(Rule::Aumid),
         ItemType::Steam => {
             let appid = item.value.as_ref()?;
-            crate::steam::game_install_dir(appid).map(|d| folder_rule(&d))
+            steam_dir_cached(appid).map(|d| folder_rule(&d))
         }
-        // Shared processes: handled by the tracked-window list instead.
-        ItemType::Url | ItemType::File | ItemType::Folder | ItemType::Script => None,
+        // A program added as a file is still just that program.
+        ItemType::File => {
+            let path = item.path.as_ref()?.to_ascii_lowercase();
+            path.ends_with(".exe").then(|| Rule::Exe(path))
+        }
+        // Shared processes: matched by title or by having been opened by TakeOff.
+        ItemType::Url | ItemType::Folder | ItemType::Script => None,
     }
+}
+
+/// The open-group check runs every second; reading Steam's manifests from disk
+/// that often would be silly, so an answer is kept for a minute.
+#[cfg(target_os = "windows")]
+fn steam_dir_cached(appid: &str) -> Option<std::path::PathBuf> {
+    use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::{Duration, Instant}};
+    static CACHE: Mutex<Option<HashMap<String, (Instant, Option<PathBuf>)>>> = Mutex::new(None);
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    if let Some((at, dir)) = map.get(appid) {
+        if at.elapsed() < Duration::from_secs(60) { return dir.clone(); }
+    }
+    let dir = crate::steam::game_install_dir(appid);
+    map.insert(appid.to_string(), (Instant::now(), dir.clone()));
+    dir
 }
 
 // ── Window enumeration ───────────────────────────────────────────────────────
@@ -200,7 +406,7 @@ fn app_windows(desktops: &[Vec<u8>]) -> Vec<Win> {
         // Explorer: folder windows only, never the desktop or taskbar.
         if exe == "explorer.exe" && class_name(hwnd) != "CabinetWClass" { continue; }
         if !on_selected_desktop(hwnd, desktops) { continue; }
-        out.push(Win { hwnd, pid, exe_path, exe });
+        out.push(Win { hwnd, pid, exe_path, exe, title: window_title(hwnd) });
     }
     out
 }
@@ -234,6 +440,14 @@ fn is_user_facing(hwnd: usize) -> bool {
         if hr == 0 && cloaked != 0 && cloaked != DWM_CLOAKED_SHELL { return false; }
     }
     true
+}
+
+#[cfg(target_os = "windows")]
+fn window_title(hwnd: usize) -> String {
+    extern "system" { fn GetWindowTextW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max: i32) -> i32; }
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd as *mut _, buf.as_mut_ptr(), 512) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize]).to_lowercase()
 }
 
 #[cfg(target_os = "windows")]
@@ -379,5 +593,33 @@ fn terminate(pid: u32) {
         if h.is_null() { return; }
         TerminateProcess(h, 1);
         CloseHandle(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_items_cannot_share_one_window() {
+        assert!(!each_gets_its_own(&[vec![0], vec![0]]));
+        assert!(each_gets_its_own(&[vec![0, 1], vec![0]]));
+        assert!(!each_gets_its_own(&[vec![0, 1], vec![0, 1], vec![0, 1]]));
+    }
+
+    #[test]
+    fn file_titles_match_only_that_file() {
+        let r = TitleRule::File {
+            path: r"c:\docs\report.docx".into(), name: "report.docx".into(),
+            stem: "report".into(), handler: Some("winword.exe".into()),
+        };
+        let m = |t: &str, e: &str| r.matches_title(t, e, || false);
+        assert!(m("report.docx - word", "winword.exe"));
+        assert!(m("*report.docx - word", "winword.exe"));
+        assert!(m("report - word", "winword.exe"));
+        assert!(!m("report - final - word", "winword.exe"));
+        assert!(!m("old report.docx - word", "winword.exe"));
+        assert!(!m("report.docx - visual studio code", "code.exe"));
+        assert!(!m("report.docx - personal - edge", "msedge.exe"));
     }
 }

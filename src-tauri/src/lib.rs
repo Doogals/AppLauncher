@@ -357,6 +357,41 @@ pub(crate) async fn run_close(app: tauri::AppHandle, group_id: Option<String>) -
     result
 }
 
+/// Groups whose items are all open, as last seen by `watch_open_groups`.
+static OPEN_GROUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// For a window that has just (re)drawn; changes arrive as "open-groups-changed".
+#[tauri::command]
+fn get_open_groups() -> Vec<String> {
+    OPEN_GROUPS.lock().unwrap().clone()
+}
+
+/// Keeps the group buttons in step with what is open: once a second, works out
+/// which groups are fully open and tells the widget when that changes.
+fn watch_open_groups(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        // Mid-launch or mid-close the answer is about to change; see LAUNCHING.
+        if launcher::is_launching() || CLOSING.load(std::sync::atomic::Ordering::SeqCst) { continue; }
+        let (groups, browser) = {
+            let state = app.state::<AppState>();
+            let cfg = state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let groups: Vec<config::Group> = cfg.groups.iter().filter(|g| !g.hidden).cloned().collect();
+            (groups, cfg.preferred_browser.clone())
+        };
+        let open = closer::open_groups(&groups, browser.as_deref());
+        // A launch may have started while the windows were being read.
+        if launcher::is_launching() { continue; }
+        let changed = {
+            let mut last = OPEN_GROUPS.lock().unwrap();
+            let changed = *last != open;
+            if changed { *last = open.clone(); }
+            changed
+        };
+        if changed { let _ = app.emit("open-groups-changed", open); }
+    });
+}
+
 #[tauri::command]
 async fn close_all_apps(app: tauri::AppHandle) -> Result<usize, String> {
     run_close(app, None).await
@@ -3613,6 +3648,8 @@ pub fn run() {
                 let _ = widget.show();
             }
 
+            watch_open_groups(app.handle().clone());
+
             // Reopen any groups that were detached when the app last closed.
             {
                 let detached_groups: Vec<config::Group> = {
@@ -3704,6 +3741,7 @@ pub fn run() {
             abort_launch,
             close_all_apps,
             close_group_apps,
+            get_open_groups,
             set_close_all_settings,
             set_group_close_settings,
             set_preferred_browser,

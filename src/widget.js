@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen, emitTo } from '@tauri-apps/api/event';
+import { fillGroupButton, clickGroupButton, trackOpenGroups } from './group-button.js';
 
 // Static imports so Vite includes both images in the production bundle and
 // gives us their hashed asset URLs. If these were plain strings Vite would
@@ -430,9 +431,8 @@ async function render() {
   visibleGroups.forEach((group, visualIdx) => {
     const btn = document.createElement('div');
     btn.className = 'group-btn';
-    btn.dataset.groupId = group.id;   // used by drag logic to find the element
     if (group.color) btn.style.setProperty('--group-color', group.color);
-    btn.innerHTML = `<span class="icon">${group.icon}</span><span class="label">${group.name}</span>`;
+    fillGroupButton(btn, group);   // also sets data-group-id, which the drag logic uses
 
     btn.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
@@ -453,7 +453,7 @@ async function render() {
 
     btn.addEventListener('click', () => {
       if (justDragged) { justDragged = false; return; }
-      launchGroup(group.id);
+      clickGroupButton(btn);
     });
 
     btn.addEventListener('contextmenu', (e) => {
@@ -507,20 +507,13 @@ async function measureAndResize() {
   await invoke('resize_widget', { width: Math.ceil(w), height: WIN_H });
 }
 
-async function launchGroup(groupId) {
-  try {
-    await invoke('launch_group', { groupId });
-  } catch (e) {
-    console.error('Launch failed:', e);
-  }
-}
-
 function openConfig(groupId) {
   invoke('open_config_window', { groupId: groupId || null })
     .catch(err => console.error('openConfig error:', err));
 }
 
 listen('groups-updated', () => render());
+trackOpenGroups();
 
 listen('context-menu:edit',   (e) => openConfig(e.payload));
 listen('context-menu:delete', (e) => invoke('delete_group', { groupId: e.payload }).catch(() => {}));
