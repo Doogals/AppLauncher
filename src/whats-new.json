@@ -24,6 +24,33 @@
     ]
   },
 
+  "0.6.8": {
+    "title": "What's New in TakeOff 0.6.8",
+    "sections": [
+      {
+        "heading": "Close everything in one go",
+        "items": [
+          "When everything in a group is open, its button shows a red X. Click it to close the whole group.",
+          "Close All closes your open apps at once. Right-click the launcher bar to find it, or give it a hotkey.",
+          "Hotkeys, Force kill and which desktops to close are in Settings, under Closing apps. Apps are asked to close normally unless you turn on Force kill, which can lose unsaved work."
+        ]
+      },
+      {
+        "heading": "Easier to read",
+        "items": [
+          "Settings and the group editor have a new high-contrast look.",
+          "Prefer it dark? Flip the Light / Dark switch at the top of Settings."
+        ]
+      },
+      {
+        "heading": "Fixes",
+        "items": [
+          "Slow-starting apps, and apps with a startup screen like Outlook and OneNote, now land where you put them instead of swapping places with other windows."
+        ]
+      }
+    ]
+  },
+
   "0.6.6": {
     "title": "What's New in TakeOff 0.6.6",
     "sections": [

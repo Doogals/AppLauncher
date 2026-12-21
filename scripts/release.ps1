@@ -15,7 +15,7 @@
 #>
 
 param(
-    [string]$Version = "0.6.7",
+    [string]$Version = "0.6.8",
     [string]$KeyPath = "$HOME\.tauri\applauncher.key",
     [string]$WebsiteRepo = "$HOME\Desktop\tonic-tech-site",
     [string]$GitHubRepo = "Doogals/AppLauncher",
@@ -533,12 +533,22 @@ Write-Host "Download URL: $downloadUrl"
 # --- 7. Sync the website's download link and version text to match --------
 Step "Syncing website download link and version"
 $websiteFile = Join-Path $WebsiteRepo "takeoff.html"
+# Every page that links the installer, not just takeoff.html: thanks.html and a
+# blog post hardcode it too. Only these files are committed in step 9.
+$websiteChanged = @()
 if (Test-Path $websiteFile) {
     $urlPattern = 'https://github\.com/[^/]+/[^/]+/releases/download/v[\d.]+/[^"]+\.msi'
     $versionPattern = 'Current version: v[\d.]+'
-    (Get-Content $websiteFile -Raw) -replace $urlPattern, $downloadUrl -replace $versionPattern, "Current version: $tag" |
-        Set-Content $websiteFile -NoNewline
-    Write-Host "Updated $websiteFile"
+    $utf8 = New-Object Text.UTF8Encoding $false
+    foreach ($page in Get-ChildItem $WebsiteRepo -Filter *.html -Recurse) {
+        $old = [IO.File]::ReadAllText($page.FullName, $utf8)
+        $new = $old -replace $urlPattern, $downloadUrl -replace $versionPattern, "Current version: $tag"
+        if ($new -ne $old) {
+            [IO.File]::WriteAllText($page.FullName, $new, $utf8)
+            $websiteChanged += $page.FullName
+            Write-Host "Updated $($page.FullName)"
+        }
+    }
 } else {
     Write-Warning "Website repo not found at $WebsiteRepo - update its download link and version text manually."
 }
@@ -560,10 +570,11 @@ if ($LASTEXITCODE -ne 0) { throw "git push to master failed -- latest.json was c
 # runs `git tag`), so `git push origin $tag` would just fail/no-op every time.
 
 # --- 9. Commit + push the website repo --------------------------------------
-if (Test-Path $websiteFile) {
+if ($websiteChanged.Count -gt 0) {
     Step "Committing and pushing website"
     Push-Location $WebsiteRepo
-    git add -A
+    # Never `git add -A` here: it would publish any stray draft in the folder.
+    git add -- $websiteChanged
     git commit -m "Update TakeOff download link to $tag"
     git push
     if ($LASTEXITCODE -ne 0) {
