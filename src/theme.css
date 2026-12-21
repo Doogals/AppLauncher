@@ -1,0 +1,60 @@
+/* Colors for every TakeOff window except the widget bar and the Launching /
+   Closing pop-ups, which the user colors themselves. Light is the default
+   (readable in a bright room); dark is the switch in Settings, applied by
+   theme.js. One name per ROLE, and both modes must define the same names. Text is at least 4.5:1 and
+   borders at least 3:1 on both the window and panels; keep it that way. */
+:root {
+  color-scheme: light;
+  --bg: #e2e4e7;            /* window */
+  --panel: #ffffff;         /* cards, rows, boxes */
+  --panel-2: #f1f2f4;       /* a row's expanded settings */
+  --field: #ffffff;         /* anything typed into or picked from */
+  --line: #636a74;          /* borders and dividers */
+  --text: #000000;          /* ALL text not on a filled button: pure black (white in dark mode), never gray or colored */
+  --on-fill: #ffffff;       /* text on any button color below */
+  --btn: #2f353d;           /* ordinary buttons */
+  --btn-hover: #4b545f;
+  --hover: #d3d8de;         /* row / list hover */
+  --accent: #c81e3e;        /* primary button */
+  --accent-hover: #a01530;
+  --accent-text: #b3122f;   /* accent border, focus ring or icon */
+  --link: #0a56a3;
+  --ok: #0d6832;
+  --ok-bg: #dcf3e5;
+  --green: #0b5a2b;         /* Add Item (white text) */
+  --green-hover: #07401e;
+  --warn: #874800;
+  --orange: #b04b0a;        /* share / layout-save */
+  --orange-hover: #8d3b06;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #090c14;            /* also window_background() in lib.rs */
+  --panel: #2a3859;
+  --panel-2: #172038;
+  --field: #05070c;
+  --line: #9db0da;
+  --text: #ffffff;
+  --on-fill: #ffffff;
+  --btn: #2c5fb8;
+  --btn-hover: #3a71d0;
+  --hover: #3d5288;
+  --accent: #d42a4a;
+  --accent-hover: #b51e3b;
+  --accent-text: #ff8296;
+  --link: #6ccbff;
+  --ok: #6fe58b;
+  --ok-bg: #0c3322;
+  --green: #0f6e36;
+  --green-hover: #0b5529;
+  --warn: #ffc45c;
+  --orange: #b9520f;
+  --orange-hover: #9c430a;
+}
+
+/* The browser's own dark checkbox is dim gray; the light one stands out. */
+:root[data-theme="dark"] input[type="checkbox"]:not(:checked) { color-scheme: light; }
+
+/* Italic, not faded, is what marks a hint as not-yet-filled-in. */
+::placeholder { color: var(--text); opacity: 1; font-style: italic; }

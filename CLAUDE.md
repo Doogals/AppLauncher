@@ -296,6 +296,16 @@ Also on the widget / group right-click menus. A "Closing…" popup
 - Group close fields are preserved by `save_group` like the other
   editor-external fields; they're set via `set_group_close_settings`.
 
+## Light / dark mode (`src/theme.css`, `src/theme.js`)
+
+Every window except the widget bar and the Launching/Closing pop-ups takes its
+colors from the variables in `theme.css` — never hard-code one. Text is only
+ever pure black or white (Doug's rule: no gray or colored text, no fading for
+disabled; use a dashed outline). `AppConfig.dark_mode` is the saved setting;
+`localStorage.theme` is just a copy so pages don't flash on open. A new window
+needs the inline `<head>` script, `theme.css`, `theme.js`, and
+`.background_color(window_background(&app))`, whose values must match `--bg`.
+
 ## Capture Current (`capture.rs`, `src/capture.html`)
 
 Scans open windows and offers them as items with their placement. Three things

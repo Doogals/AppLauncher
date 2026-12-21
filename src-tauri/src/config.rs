@@ -188,6 +188,10 @@ pub struct AppConfig {
     pub hotkey: String,
     #[serde(default)]
     pub low_profile: bool,
+    /// Dark mode for the settings-style windows (not the widget bar, whose
+    /// colors the user picks). Set by the switch on the Settings tab.
+    #[serde(default)]
+    pub dark_mode: bool,
     /// Cached result of the last successful get_suggested_apps scan. Populated
     /// on first open (with icons already fetched), then updated in the
     /// background so the bar appears instantly on subsequent opens.
@@ -249,6 +253,7 @@ impl Default for AppConfig {
             widget_on_top: false,
             hotkey: default_hotkey(),
             low_profile: false,
+            dark_mode: false,
             cached_suggestions: vec![],
             last_seen_version: None,
             analytics_enabled: true,

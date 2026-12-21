@@ -59,10 +59,10 @@ function renderSwatchGrid(containerId, colors, currentColor) {
   const setActive = (activeSwatch) => {
     swatches.forEach(({ el }) => {
       el.classList.remove('active');
-      el.style.border = '2px solid rgba(255,255,255,0.12)';
+      el.style.border = '2px solid var(--line)';
     });
     activeSwatch.classList.add('active');
-    activeSwatch.style.border = '2px solid #e0e0e0';
+    activeSwatch.style.border = '3px solid var(--text)';
   };
 
   colors.forEach(({ label, value }) => {
@@ -70,8 +70,10 @@ function renderSwatchGrid(containerId, colors, currentColor) {
     const isActive = value === currentColor;
     swatch.className = 'color-swatch' + (isActive ? ' active' : '');
     swatch.title = label;
-    swatch.style.background = value;
-    swatch.style.border = '2px solid ' + (isActive ? '#e0e0e0' : 'rgba(255,255,255,0.12)');
+    // Most of these are see-through. Shown over near-black, as they were when this
+    // window was dark, or they would look paler here than they do on the widget.
+    swatch.style.background = `linear-gradient(${value}, ${value}), #12141f`;
+    swatch.style.border = isActive ? '3px solid var(--text)' : '2px solid var(--line)';
 
     const lbl = document.createElement('span');
     lbl.className = 'swatch-label';

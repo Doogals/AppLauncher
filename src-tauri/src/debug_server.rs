@@ -30,6 +30,7 @@ pub fn start(app: tauri::AppHandle) {
             .route("/close_all",              post(do_close_all))
             .route("/close_all_preview",      get(close_all_preview))
             .route("/settings",               post(do_settings))
+            .route("/dark/:on",               post(do_dark))
             .with_state(state);
 
         match tokio::net::TcpListener::bind("127.0.0.1:7891").await {
@@ -54,6 +55,14 @@ async fn set_state(State(app): State<AppHandle>, Json(config): Json<crate::confi
     *app.state::<crate::AppState>().0.lock().unwrap_or_else(|e| e.into_inner()) = config;
     crate::register_hotkeys(&app);
     Json(serde_json::json!({ "ok": true }))
+}
+
+// POST /dark/true|false — flip the light/dark switch. Saved, like the real one.
+async fn do_dark(State(app): State<AppHandle>, Path(on): Path<bool>) -> impl IntoResponse {
+    match crate::set_dark_mode(on, app.state::<crate::AppState>(), (*app).clone()) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })),
+        Err(e) => Json(serde_json::json!({ "error": e })),
+    }
 }
 
 // POST /settings — open the App Settings window.

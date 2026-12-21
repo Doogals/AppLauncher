@@ -4,12 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Layout Editor</title>
+  <script>document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';</script>
+  <link rel="stylesheet" href="theme.css" />
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { height: 100%; }
     body {
-      background: rgba(15, 32, 64, 0.97);
-      color: #e0e0e0;
+      background: var(--bg);
+      color: var(--text);
       font-family: 'Segoe UI', sans-serif;
       display: flex;
       flex-direction: column;
@@ -29,7 +31,7 @@
     #pk-name {
       font-size: 1.15rem;
       font-weight: 600;
-      color: #fff;
+      color: var(--text);
       text-align: center;
       max-width: 100%;
       overflow: hidden;
@@ -41,7 +43,7 @@
        reference detail, not the heading. */
     #pk-path {
       font-size: 0.72rem;
-      color: rgba(255, 255, 255, 0.38);
+      color: var(--text);
       text-align: center;
       max-width: 90%;
       margin: 3px auto 0;
@@ -51,28 +53,28 @@
       direction: rtl;          /* keep the filename visible when truncating */
       unicode-bidi: plaintext;
     }
-    #pk-cross { font-size: 2.4rem; color: #4a9eff; line-height: 1; }
+    #pk-cross { font-size: 2.4rem; color: var(--text); line-height: 1; }
     #pk-hint {
       font-size: 0.75rem;
-      color: #aaa;
+      color: var(--text);
       text-align: center;
       line-height: 1.5;
     }
-    #pk-hint small { color: #666; }
+    #pk-hint small { color: var(--text); }
     #pk-footer { display: flex; gap: 8px; width: 100%; }
     button {
       flex: 1;
       padding: 7px 0;
       border-radius: 5px;
-      border: 1px solid #0f3460;
+      border: 1px solid var(--line);
       cursor: pointer;
       font-size: 0.82rem;
       font-family: inherit;
     }
-    #pk-cancel  { background: #16213e; color: #aaa; }
-    #pk-cancel:hover  { border-color: #e94560; color: #e94560; }
-    #pk-save { background: #e07b39; color: #fff; border-color: #e07b39; }
-    #pk-save:hover { background: #c96a2a; }
+    #pk-cancel  { background: var(--panel); color: var(--text); }
+    #pk-cancel:hover  { border-color: var(--accent-text); color: var(--text); }
+    #pk-save { background: var(--orange); color: var(--on-fill); border-color: var(--orange); }
+    #pk-save:hover { background: var(--orange-hover); }
   </style>
 </head>
 <body>
@@ -86,14 +88,15 @@
     </div>
   </div>
   <div id="pk-desktop-row" style="width:100%;display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:8px;">
-    <span style="font-size:0.75rem;color:#aaa;">Launch on:</span>
-    <select id="pk-desktop-sel" style="background:#16213e;color:#c8c8d8;border:1px solid #0f3460;border-radius:4px;font-size:0.75rem;padding:3px 6px;cursor:pointer;min-width:110px;">
+    <span style="font-size:0.75rem;color:var(--text);">Launch on:</span>
+    <select id="pk-desktop-sel" style="background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:4px;font-size:0.75rem;padding:3px 6px;cursor:pointer;min-width:110px;">
     </select>
   </div>
   <div id="pk-footer">
     <button id="pk-cancel">Cancel All</button>
     <button id="pk-save">Save All Positions</button>
   </div>
+  <script type="module" src="theme.js"></script>
   <script type="module" src="layout-item.js"></script>
 </body>
 </html>

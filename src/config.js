@@ -3,6 +3,7 @@ import { listen, emitTo } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { applyTheme } from './theme.js';
 
 const EMOJIS = [
   '💼','📁','🗂️','🖥️','🌐','📧','📅','📝','🔧','⚙️',
@@ -1286,13 +1287,13 @@ async function initAnalyticsToggle() {
     const enabled = check.checked;
     try {
       await invoke('set_analytics_enabled', { enabled });
-      status.style.color = '#4caf50';
+      status.style.color = 'var(--text)';
       status.textContent = enabled ? 'Sharing enabled.' : 'Sharing turned off.';
       setTimeout(() => { status.textContent = ''; }, 2500);
     } catch (e) {
       // Never leave the box disagreeing with what was actually saved.
       check.checked = !enabled;
-      status.style.color = '#e94560';
+      status.style.color = 'var(--text)';
       status.textContent = typeof e === 'string' ? e : 'Could not save that setting.';
     }
   });
@@ -1328,7 +1329,7 @@ function showAnalyticsPreview(json) {
         <button class="winapp-close" id="ap-close">✕</button>
       </div>
       <div style="padding:12px 12px 8px;">
-        <p style="font-size:0.78rem;color:#888;margin-bottom:8px;">
+        <p style="font-size:0.78rem;color:var(--text);margin-bottom:8px;">
           This is the whole message, exactly as it would be sent from this computer — once a week, nothing else.
         </p>
         <pre class="analytics-preview">${safe}</pre>
@@ -1477,6 +1478,21 @@ async function initSettingsTab() {
   const config = await invoke('get_config');
   document.getElementById('hotkey-input').value = config.hotkey || 'Ctrl+Alt+Space';
 
+  const darkSwitch = document.getElementById('dark-mode-switch');
+  darkSwitch.checked = !!config.dark_mode;
+  darkSwitch.addEventListener('change', async () => {
+    const dark = darkSwitch.checked;
+    applyTheme(dark); // at once; Rust saves it and tells the other windows
+    try {
+      await invoke('set_dark_mode', { enabled: dark });
+    } catch (e) {
+      console.error('Could not save dark mode:', e);
+      darkSwitch.checked = !dark;
+      applyTheme(!dark);
+    }
+  });
+  listen('theme-changed', ({ payload }) => { darkSwitch.checked = payload; });
+
   // Build version at the foot of the tab. Sourced from the binary itself
   // (CARGO_PKG_VERSION) rather than anything in config, so it can't drift.
   const versionEl = document.getElementById('app-version');
@@ -1514,11 +1530,11 @@ async function initSettingsTab() {
     const statusEl = document.getElementById('hotkey-save-status');
     try {
       await invoke('set_hotkey', { hotkey });
-      statusEl.style.color = '#4caf50';
+      statusEl.style.color = 'var(--text)';
       statusEl.textContent = 'Saved ✓';
       setTimeout(() => { statusEl.textContent = ''; }, 2000);
     } catch (e) {
-      statusEl.style.color = '#e94560';
+      statusEl.style.color = 'var(--text)';
       statusEl.textContent = typeof e === 'string' ? e : 'Failed to save.';
     }
   });
@@ -1579,7 +1595,7 @@ function attachHotkeyRecorder(input, recordBtn, statusEl, onRecorded) {
     input.disabled = true;
     recordBtn.textContent = 'Listening… (Esc to cancel)';
     recordBtn.disabled = true;
-    statusEl.style.color = '#888';
+    statusEl.style.color = 'var(--text)';
     statusEl.textContent = '';
 
     const stop = () => {
@@ -1608,7 +1624,7 @@ function attachHotkeyRecorder(input, recordBtn, statusEl, onRecorded) {
 
       // Require at least one modifier so we don't register a bare key globally
       if (!hasModifier) {
-        statusEl.style.color = '#e94560';
+        statusEl.style.color = 'var(--text)';
         statusEl.textContent = 'Hold Ctrl, Alt, Shift, or Win plus a key';
         return;
       }
@@ -1627,7 +1643,7 @@ function attachHotkeyRecorder(input, recordBtn, statusEl, onRecorded) {
       if (onRecorded) {
         onRecorded();
       } else {
-        statusEl.style.color = '#4caf50';
+        statusEl.style.color = 'var(--text)';
         statusEl.textContent = 'Recorded — click Save to apply';
       }
     };
@@ -1760,13 +1776,13 @@ function addCloseRow(table, desktops, { label, initial, save }) {
     try {
       await save(next);
       saved = next;
-      status.style.color = '#4caf50';
+      status.style.color = 'var(--text)';
       status.textContent = 'Saved ✓';
       setTimeout(() => { if (status.textContent === 'Saved ✓') status.textContent = ''; }, 1500);
     } catch (e) {
       input.value = saved.hotkey || '';
       force.checked = saved.force;
-      status.style.color = '#e94560';
+      status.style.color = 'var(--text)';
       status.textContent = typeof e === 'string' ? e : 'Could not save.';
     }
   };
@@ -1852,7 +1868,7 @@ function buildExpandPanel(item, idx) {
     monRow.className = 'item-expand-row';
     monRow.innerHTML = `
       <span>Launch on screen</span>
-      <select class="steam-monitor-sel" style="flex:1;max-width:180px;background:#1e1e3e;border:1px solid #3a3a6a;border-radius:4px;color:#c8c8d8;font-size:11px;padding:3px 6px;cursor:pointer;">
+      <select class="steam-monitor-sel" style="flex:1;max-width:180px;background:var(--field);border:1px solid var(--line);border-radius:4px;color:var(--text);font-size:11px;padding:3px 6px;cursor:pointer;">
         <option value="">Any screen (default)</option>
       </select>
     `;
@@ -2036,7 +2052,7 @@ function buildExpandPanel(item, idx) {
     tabCountRow.className = 'item-expand-row';
     tabCountRow.style.justifyContent = 'space-between';
     tabCountRow.innerHTML = `
-      <span style="color:#888;font-size:11px;">Tabs</span>
+      <span style="color:var(--text);font-size:11px;">Tabs</span>
       <div style="display:flex;align-items:center;gap:4px;">
         <button class="tab-stepper" id="tab-dec">−</button>
         <span class="tab-count-display">${tabCount}</span>
@@ -2108,9 +2124,9 @@ function buildExpandPanel(item, idx) {
     cmdRow.className = 'item-expand-row';
     cmdRow.style.justifyContent = 'space-between';
     cmdRow.innerHTML = `
-      <span style="color:#888;font-size:11px;">${hasCmd ? `Command attached${tabLabel}` : ''}</span>
+      <span style="color:var(--text);font-size:11px;">${hasCmd ? `Command attached${tabLabel}` : ''}</span>
       <div style="display:flex;align-items:center;gap:6px;">
-        ${hasCmd ? '<button class="cmdline-clear" style="background:none;border:none;color:#555;font-size:11px;cursor:pointer;padding:0 4px;" title="Clear">✕ Clear</button>' : ''}
+        ${hasCmd ? '<button class="cmdline-clear" style="background:none;border:none;color:var(--text);font-size:11px;cursor:pointer;padding:0 4px;" title="Clear">✕ Clear</button>' : ''}
         <button class="pick-btn cmdline-edit-btn">${CMDLINE_ICON_SVG}Edit Command Line</button>
       </div>
     `;
@@ -2341,7 +2357,7 @@ function renderItems() {
   if (currentItems.length === 0) {
     list.style.overflowY = 'hidden';
     const empty = document.createElement('div');
-    empty.style.cssText = 'color:#4a5568;font-size:0.8rem;text-align:center;padding:12px 0;';
+    empty.style.cssText = 'color:var(--text);font-size:0.8rem;text-align:center;padding:12px 0;';
     empty.textContent = 'No items yet';
     list.appendChild(empty);
     renderAddButtons(null);      // nothing to group by yet
@@ -2409,7 +2425,7 @@ function renderItems() {
         ${iconHtml}
         <div class="item-label-multi" title="${safeSubtitle}" style="flex:1;min-width:0;overflow:hidden;">
           <div class="item-label">${safeLabel}</div>
-          <div style="font-size:11px;color:#888;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${safeSubtitle}</div>
+          <div style="font-size:11px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${safeSubtitle}</div>
         </div>
         <button class="edit-url-btn" title="Edit URLs">${EDIT_ICON_SVG}</button>
         <button class="duplicate-btn" title="Duplicate">${DUPLICATE_ICON_SVG}</button>
@@ -2432,7 +2448,7 @@ function renderItems() {
         : '<span style="flex-shrink:0;font-size:19px;line-height:1;">🎮</span>';
       row.innerHTML = `
         ${iconHtml}
-        <span class="item-label" title="${safeLabel}">${safeLabel} <span style="color:#1b9fdb;font-size:11px;font-weight:400;">Steam</span></span>
+        <span class="item-label" title="${safeLabel}">${safeLabel} <span style="color:var(--text);font-size:11px;font-weight:400;">Steam</span></span>
         <button class="duplicate-btn" title="Duplicate">${DUPLICATE_ICON_SVG}</button>
         <button class="remove-btn">✕</button>
       `;
@@ -2827,7 +2843,7 @@ function confirmLayoutPrompt() {
     modal.innerHTML = `
       <div class="winapp-card" style="width:300px;padding:18px;">
         <p style="font-size:13px;font-weight:600;margin-bottom:8px;">Save window positions?</p>
-        <p style="font-size:12px;color:#aaa;margin-bottom:16px;">
+        <p style="font-size:12px;color:var(--text);margin-bottom:16px;">
           Edit Layout is still open and you never hit Save All Positions.
           Save those window positions before closing?
         </p>
@@ -2960,7 +2976,7 @@ async function renderLicenseSection() {
     summary.textContent = '✓ Licensed';
     content.innerHTML = `
       <div class="license-row" style="margin-top: 7px; align-items: center;">
-        <span style="flex:1; font-size:0.78rem; color:#4caf50;">
+        <span style="flex:1; font-size:0.78rem; color:var(--text);">
           Active on ${config.license_machine_name || 'this machine'}
         </span>
         <button class="btn btn-cancel license-activate" id="transfer-btn">Transfer</button>
@@ -2985,7 +3001,7 @@ async function renderLicenseSection() {
         btn.disabled = false;
         const errEl = content.querySelector('.license-err') || document.createElement('p');
         errEl.className = 'license-err license-status';
-        errEl.style.color = '#e94560';
+        errEl.style.color = 'var(--text)';
         errEl.textContent = typeof e === 'string' ? e : 'Deactivation failed.';
         content.appendChild(errEl);
       }
@@ -3018,7 +3034,7 @@ async function renderLicenseSection() {
         const status = document.getElementById('license-status');
         if (status) {
           status.textContent = typeof e === 'string' ? e : 'Activation failed.';
-          status.style.color = '#e94560';
+          status.style.color = 'var(--text)';
         }
       }
     });
@@ -3047,7 +3063,7 @@ document.getElementById('feedback-btn').addEventListener('click', async () => {
         <button class="winapp-close" id="fb-close">✕</button>
       </div>
       <div id="fb-body" style="padding: 12px 12px 8px;">
-        <p style="font-size:0.78rem; color:#888; margin-bottom:8px;">We read every message. Thank you!</p>
+        <p style="font-size:0.78rem; color:var(--text); margin-bottom:8px;">We read every message. Thank you!</p>
         <textarea class="feedback-textarea" id="fb-text" placeholder="Tell us what you think, report a bug, or suggest a feature..."></textarea>
         <input type="email" class="fb-email" id="fb-email" autocomplete="email" spellcheck="false"
                placeholder="Your email (optional — only if you'd like a reply)" />

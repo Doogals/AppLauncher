@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';</script>
+  <link rel="stylesheet" href="theme.css" />
   <link rel="stylesheet" href="styles.css" />
   <style>
-    html, body { margin: 0; width: 100%; height: 100%; background: #1a1a2e; overflow: hidden; }
+    html, body { margin: 0; width: 100%; height: 100%; background: var(--bg); overflow: hidden; }
     .group-color-window {
+      color: var(--text);
       box-sizing: border-box;
       padding: 16px;
       display: flex;
@@ -19,7 +22,7 @@
     .gc-tab-bar {
       display: flex;
       justify-content: center;
-      border-bottom: 1px solid #0f3460;
+      border-bottom: 1px solid var(--line);
       margin: -16px -16px 16px;
       width: calc(100% + 32px);
     }
@@ -27,7 +30,7 @@
       background: none;
       border: none;
       border-bottom: 2px solid transparent;
-      color: #888;
+      color: var(--text);
       cursor: pointer;
       font-family: inherit;
       font-size: 0.85rem;
@@ -35,8 +38,8 @@
       padding: 10px 20px;
       transition: color 0.1s;
     }
-    .gc-tab.active { border-bottom-color: #e94560; color: #e0e0e0; }
-    .gc-tab:hover:not(.active) { color: #ccc; }
+    .gc-tab.active { font-weight: 700; border-bottom-color: var(--accent-text); color: var(--text); }
+    .gc-tab:hover:not(.active) { color: var(--text); }
 
     /* Center the swatch grids */
     .group-color-swatches, .solid-color-swatches {
@@ -49,8 +52,8 @@
       width: 80%;
       padding: 8px 0;
       margin-top: 20px;
-      background: #e94560;
-      color: #fff;
+      background: var(--accent);
+      color: var(--on-fill);
       border: none;
       border-radius: 7px;
       font-family: inherit;
@@ -60,7 +63,7 @@
       cursor: pointer;
       transition: background 0.15s, transform 0.1s;
     }
-    .gc-done-btn:hover  { background: #c73652; }
+    .gc-done-btn:hover  { background: var(--accent-hover); }
     .gc-done-btn:active { transform: scale(0.98); }
   </style>
   <title>Group Color</title>
@@ -82,6 +85,7 @@
 
     <button class="gc-done-btn" id="gc-done-btn">DONE</button>
   </div>
+  <script type="module" src="theme.js"></script>
   <script type="module" src="group-color.js"></script>
 </body>
 </html>

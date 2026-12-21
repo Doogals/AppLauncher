@@ -855,6 +855,38 @@ fn set_analytics_enabled(
     config::save_config(&config)
 }
 
+/// What a window shows for the instant before its page has drawn. Must match
+/// --bg in theme.css, or opening a window flashes the other mode.
+fn window_background(app: &tauri::AppHandle) -> tauri::webview::Color {
+    if app.state::<AppState>().0.lock().unwrap().dark_mode {
+        tauri::webview::Color(0x09, 0x0c, 0x14, 255)
+    } else {
+        tauri::webview::Color(0xe2, 0xe4, 0xe7, 255)
+    }
+}
+
+/// Puts light / dark mode into effect: native title bars and menus here, page
+/// colors in each window's theme.js via the event.
+fn apply_dark_mode(app: &tauri::AppHandle, dark: bool) {
+    app.set_theme(Some(if dark { tauri::Theme::Dark } else { tauri::Theme::Light }));
+    let _ = app.emit("theme-changed", dark);
+}
+
+#[tauri::command]
+fn get_dark_mode(state: State<AppState>) -> bool {
+    state.0.lock().unwrap().dark_mode
+}
+
+#[tauri::command]
+fn set_dark_mode(enabled: bool, state: State<AppState>, app: tauri::AppHandle) -> Result<(), String> {
+    let mut config = state.0.lock().unwrap().clone();
+    config.dark_mode = enabled;
+    config::save_config(&config)?;
+    *state.0.lock().unwrap() = config;
+    apply_dark_mode(&app, enabled);
+    Ok(())
+}
+
 /// The exact payload this install would send, for the "See exactly what's sent"
 /// window.
 ///
@@ -1196,6 +1228,9 @@ fn import_config(state: State<AppState>, app: tauri::AppHandle) -> Result<(), St
         let mut config = state.0.lock().unwrap();
         *config = new_config;
         config::save_config(&config)?;
+        let dark = config.dark_mode;
+        drop(config);
+        apply_dark_mode(&app, dark);
     }
     Ok(())
 }
@@ -2559,7 +2594,7 @@ async fn open_group_color_window_inner(app: &tauri::AppHandle, group_id: String)
     // was set for. Setting this removes any chance of white showing through
     // regardless of that timing/sizing, and the taller inner_size below
     // gives the 4-row grid proper room instead of being right at the edge.
-    .background_color(tauri::webview::Color(0x1a, 0x1a, 0x2e, 255))
+    .background_color(window_background(&app))
     .inner_size(280.0, 370.0)
     .decorations(true)
     .resizable(false)
@@ -2598,7 +2633,7 @@ async fn open_widget_color_window(app: tauri::AppHandle) -> Result<(), String> {
         tauri::WebviewUrl::App("group-color.html?mode=widget".into()),
     )
     .title("Widget Color")
-    .background_color(tauri::webview::Color(0x1a, 0x1a, 0x2e, 255))
+    .background_color(window_background(&app))
     .inner_size(280.0, 370.0)
     .decorations(true)
     .resizable(false)
@@ -2623,7 +2658,7 @@ async fn open_add_btn_color_window(app: tauri::AppHandle) -> Result<(), String> 
         tauri::WebviewUrl::App("group-color.html?mode=add-btn".into()),
     )
     .title("Add Button Color")
-    .background_color(tauri::webview::Color(0x1a, 0x1a, 0x2e, 255))
+    .background_color(window_background(&app))
     .inner_size(280.0, 370.0)
     .decorations(true)
     .resizable(false)
@@ -3648,6 +3683,10 @@ pub fn run() {
                 let _ = widget.show();
             }
 
+            {
+                let dark = app.state::<AppState>().0.lock().unwrap().dark_mode;
+                apply_dark_mode(app.handle(), dark);
+            }
             watch_open_groups(app.handle().clone());
 
             // Reopen any groups that were detached when the app last closed.
@@ -3814,6 +3853,8 @@ pub fn run() {
             show_whats_new,
             get_analytics_enabled,
             set_analytics_enabled,
+            get_dark_mode,
+            set_dark_mode,
             get_analytics_preview,
             capture_current_windows,
             open_capture_window,
