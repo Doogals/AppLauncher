@@ -15,7 +15,7 @@
 #>
 
 param(
-    [string]$Version = "0.6.8",
+    [string]$Version = "0.6.9",
     [string]$KeyPath = "$HOME\.tauri\applauncher.key",
     [string]$WebsiteRepo = "$HOME\Desktop\tonic-tech-site",
     [string]$GitHubRepo = "Doogals/AppLauncher",

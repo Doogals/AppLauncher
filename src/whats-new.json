@@ -24,6 +24,32 @@
     ]
   },
 
+  "0.6.9": {
+    "title": "What's New in TakeOff 0.6.9",
+    "sections": [
+      {
+        "heading": "Closing fixes",
+        "items": [
+          "Closing a group no longer closes an app you've since removed from it.",
+          "The red X now shows for more apps, including ones like Notepad that start through a different program.",
+          "Closing a group now recognises Steam games."
+        ]
+      },
+      {
+        "heading": "Better bug reports",
+        "items": [
+          "When you send feedback with \"Include my setup\" ticked, TakeOff also sends your Windows version, your screens, the programs that are open (never their window titles) and a log of what it did since it started. It helps me fix problems on the first try."
+        ]
+      },
+      {
+        "heading": "Happy holidays",
+        "items": [
+          "TakeOff wears a Santa hat until January 6."
+        ]
+      }
+    ]
+  },
+
   "0.6.8": {
     "title": "What's New in TakeOff 0.6.8",
     "sections": [
