@@ -1,11 +1,11 @@
 {
-    "version":  "0.6.9",
-    "notes":  "TakeOff v0.6.9",
-    "pub_date":  "2026-12-22T00:30:04.000Z",
+    "version":  "0.6.10",
+    "notes":  "TakeOff v0.6.10",
+    "pub_date":  "2026-12-22T02:51:27.000Z",
     "platforms":  {
                       "windows-x86_64":  {
-                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSdHZBOC9TZlBrWDZzY1lsN3JzUlRodWxiK200d3p4MDBKZllDbEp0OXdEZ0VPLzJlK2FkTGhTdkIrRFE0SkV1ancyM0t5RUx6am5ZVUl2eHF1eU1ML2FJNmlVR2hleGd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODk5Mzk3CWZpbGU6YXBwLm1zaQppSjRjOEczNVNDd1I4bTc5enlORGZFL3FHT1BlS2NMN1Jvc05pTzJHejlTK08xVVZJdjRwamk5V2NtSk1MdnBvYjVQbG1yOWpoUDQyMkR4S1YvaGNEdz09Cg==",
-                                             "url":  "https://github.com/Doogals/AppLauncher/releases/download/v0.6.9/TakeOff_0.6.9_x64_en-US.msi"
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSdHZBOC9TZlBrWDMvMitRdFRqR0NmRlo2TVJEQWtudlI3TnRTbXFsblFDKzdCWmlqc0dHczJ1L0dNZXg0emY0dkZ3S2RiSE5NekxvK0JmN3BjWTE1b1BzL3hzVSs2bWcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3OTA3ODgzCWZpbGU6YXBwLm1zaQpyYzM3L2srTzZUcThveXM2K2VkdFlYeVFMUWJvVGJGMWJZUnU2TVBYRVBjMVZKa2wyRGxKVXN2cHowRTBxOU9SVlZyRWhQem1halFzODcyZnR5TklCdz09Cg==",
+                                             "url":  "https://github.com/Doogals/AppLauncher/releases/download/v0.6.10/TakeOff_0.6.10_x64_en-US.msi"
                                          }
                   }
 }
