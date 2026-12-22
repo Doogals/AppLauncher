@@ -17,6 +17,8 @@ mod steam;
 pub(crate) mod closer;
 pub(crate) mod virtual_desktop;
 mod debug_log;
+mod diagnostics;
+mod season;
 #[cfg(debug_assertions)]
 mod debug_server;
 
@@ -378,6 +380,11 @@ static OPEN_GROUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// For a window that has just (re)drawn; changes arrive as "open-groups-changed".
 #[tauri::command]
+fn is_holiday_season() -> bool {
+    season::is_holiday_season()
+}
+
+#[tauri::command]
 fn get_open_groups() -> Vec<String> {
     OPEN_GROUPS.lock().unwrap().clone()
 }
@@ -406,25 +413,6 @@ fn watch_open_groups(app: tauri::AppHandle) {
         };
         if changed { let _ = app.emit("open-groups-changed", open); }
     });
-}
-
-/// Writes the close diagnostics report next to config.json and opens it in
-/// Notepad. Works in release builds, unlike the debug log.
-#[tauri::command]
-async fn save_close_diagnostics(app: tauri::AppHandle) -> Result<String, String> {
-    let (groups, browser) = {
-        let state = app.state::<AppState>();
-        let cfg = state.0.lock().unwrap_or_else(|e| e.into_inner());
-        let groups: Vec<config::Group> = cfg.groups.iter().filter(|g| !g.hidden).cloned().collect();
-        (groups, cfg.preferred_browser.clone())
-    };
-    let report = tauri::async_runtime::spawn_blocking(move || closer::diagnostics(&groups, browser.as_deref()))
-        .await.map_err(|e| e.to_string())?;
-    let path = config::config_path().with_file_name("close-diagnostics.txt");
-    std::fs::write(&path, report).map_err(|e| e.to_string())?;
-    let path = path.to_string_lossy().into_owned();
-    open_in_notepad(&path)?;
-    Ok(path)
 }
 
 #[tauri::command]
@@ -1642,6 +1630,7 @@ fn sanitized_config_json(config: &config::AppConfig) -> Result<String, String> {
 #[tauri::command]
 async fn send_feedback(
     state: State<'_, AppState>,
+    app: tauri::AppHandle,
     message: String,
     include_config: Option<bool>,
     reply_email: Option<String>,
@@ -1668,6 +1657,14 @@ async fn send_feedback(
     } else {
         None
     };
+    // Same consent as the config: only with "Include my setup" ticked. It
+    // enumerates every open window, so it runs off the async thread.
+    let diagnostics = if include_config {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || diagnostics::report(&app)).await.ok()
+    } else {
+        None
+    };
 
     let machine = machine_id::activation_label();
     let version = env!("CARGO_PKG_VERSION").to_string();
@@ -1685,6 +1682,9 @@ async fn send_feedback(
         });
         if let Some(json) = config_json {
             payload["config"] = serde_json::Value::String(json);
+        }
+        if let Some(text) = diagnostics {
+            payload["diagnostics"] = serde_json::Value::String(text);
         }
         if let Some(email) = reply_email {
             payload["reply_email"] = serde_json::Value::String(email);
@@ -3582,6 +3582,13 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // Every window gets the Christmas icon in season (see season.rs). Only
+        // in season: otherwise the icon from tauri.conf.json stays untouched.
+        .on_page_load(|webview, _| {
+            if season::is_holiday_season() {
+                let _ = webview.window().set_icon(season::window_icon(true));
+            }
+        })
         .setup(|app| {
             #[allow(unused_imports)]
             use tauri::menu::{Menu, MenuItem};
@@ -3785,7 +3792,7 @@ pub fn run() {
             // click (show_menu_on_left_click(false)), or the click handler below
             // would never fire.
             TrayIconBuilder::with_id("main-tray")
-                .icon(tauri::include_image!("icons/32x32.png"))
+                .icon(season::tray_icon(season::is_holiday_season()))
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
@@ -3862,6 +3869,7 @@ pub fn run() {
                 apply_dark_mode(app.handle(), dark);
             }
             watch_open_groups(app.handle().clone());
+            season::watch(app.handle().clone());
 
             // Reopen any groups that were detached when the app last closed.
             {
@@ -3954,8 +3962,8 @@ pub fn run() {
             abort_launch,
             close_all_apps,
             close_group_apps,
-            save_close_diagnostics,
             get_open_groups,
+            is_holiday_season,
             set_close_all_settings,
             set_group_close_settings,
             set_preferred_browser,

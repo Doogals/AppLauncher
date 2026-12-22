@@ -27,7 +27,7 @@ pub fn start(app: tauri::AppHandle) {
             .route("/state",                  post(set_state))
             .route("/close/:group_id",        post(do_close_group))
             .route("/open_groups",            get(get_open_groups))
-            .route("/close_diagnostics",      get(get_close_diagnostics))
+            .route("/diagnostics",            get(get_diagnostics))
             .route("/close_all",              post(do_close_all))
             .route("/close_all_preview",      get(close_all_preview))
             .route("/settings",               post(do_settings))
@@ -271,12 +271,9 @@ fn close_windows_by_keywords(keywords: &[String]) -> u32 {
     { let _ = keywords; 0 }
 }
 
-// GET /close_diagnostics — the same report as Settings' "Close button not showing?"
-async fn get_close_diagnostics(State(app): State<AppHandle>) -> impl IntoResponse {
-    let (groups, browser) = {
-        let cfg = app.state::<crate::AppState>().0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        (cfg.groups.into_iter().filter(|g| !g.hidden).collect::<Vec<_>>(), cfg.preferred_browser)
-    };
-    tauri::async_runtime::spawn_blocking(move || crate::closer::diagnostics(&groups, browser.as_deref()))
+// GET /diagnostics — exactly the file attached to feedback with "Include my setup".
+async fn get_diagnostics(State(app): State<AppHandle>) -> impl IntoResponse {
+    let app = (*app).clone();
+    tauri::async_runtime::spawn_blocking(move || crate::diagnostics::report(&app))
         .await.unwrap_or_default()
 }

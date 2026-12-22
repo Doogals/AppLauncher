@@ -9,6 +9,13 @@ import { fillGroupButton, clickGroupButton, trackOpenGroups } from './group-butt
 // missing from the installed app.
 import lightLogoUrl from './takeoff-logo-light.png';
 import darkLogoUrl from './takeoff-logo-dark.png';
+import lightXmasLogoUrl from './takeoff-logo-light-xmas.png';
+import darkXmasLogoUrl from './takeoff-logo-dark-xmas.png';
+
+// Santa hat on the logo 1 Dec – 6 Jan. Rust decides (season.rs) and says when
+// it changes, since the widget stays open for weeks.
+let holidaySeason = false;
+let lastWidgetColor = null;
 
 const widget = document.getElementById('widget');
 
@@ -55,6 +62,7 @@ function getContrastColor(color, lightVariant, darkVariant) {
 
 // ── Widget background color ──────────────────────────────────────────────────
 function applyWidgetColor(color) {
+  lastWidgetColor = color;
   const widget = document.querySelector('.widget');
   widget.style.background = color;
   widget.style.borderColor = color;
@@ -65,7 +73,11 @@ function applyWidgetColor(color) {
     const textEl = wordmark.querySelector('.app-wordmark-text');
     if (textEl) textEl.style.color = isLight ? 'rgba(0,0,0,0.6)' : 'rgba(255,255,255,0.8)';
     const logo = wordmark.querySelector('#app-logo');
-    if (logo) logo.src = isLight ? darkLogoUrl : lightLogoUrl;
+    if (logo) {
+      logo.src = holidaySeason
+        ? (isLight ? darkXmasLogoUrl : lightXmasLogoUrl)
+        : (isLight ? darkLogoUrl : lightLogoUrl);
+    }
   }
   const closeBtn = document.getElementById('widget-close-btn');
   if (closeBtn) closeBtn.style.color = getContrastColor(color, 'rgba(255,255,255,0.3)', 'rgba(0,0,0,0.35)');
@@ -397,6 +409,10 @@ widget.addEventListener('contextmenu', (e) => {
 });
 
 listen('widget-color-changed', (e) => applyWidgetColor(e.payload));
+listen('holiday-season-changed', (e) => {
+  holidaySeason = !!e.payload;
+  if (lastWidgetColor) applyWidgetColor(lastWidgetColor);
+});
 
 listen('add-btn-color-changed', (e) => {
   const btn = document.getElementById('add-group-btn');
@@ -560,6 +576,7 @@ listen('update-available', () => {
 (async () => {
   try {
     const config = await render();
+    holidaySeason = await invoke('is_holiday_season').catch(() => false);
     applyWidgetColor(config.widget_color || 'rgba(0,0,0,0.95)');
     // applyLowProfile may re-render to recalculate width when wordmark is hidden;
     // await it so the window is correctly sized before we show it.

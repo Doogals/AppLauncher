@@ -238,7 +238,7 @@ fn assign(watch: &mut Watch, wins: &[Win], open: &HashSet<u32>) {
             e.window = Some((w.id, Instant::now()));
             OPENED.lock().unwrap_or_else(|e| e.into_inner()).push((e.key.clone(), w.id, w.pid));
             crate::debug_log::write_debug_log(&format!(
-                "PLACE window {:#x} class={} title=\"{}\" -> {:?} workspace={:?}", w.id, w.class, w.title, e.rect, e.desktop
+                "PLACE window {:#x} class={} -> {:?} workspace={:?}", w.id, w.class, e.rect, e.desktop
             ));
         }
     }

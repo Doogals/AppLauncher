@@ -75,6 +75,10 @@ async function handleRequest(request) {
 
     const hasConfig = typeof body.config === 'string' && body.config.length > 0;
     const attachmentName = `config-${safeFilePart(machine)}.json`;
+    // From 0.6.9: system info, close-button matching and the recent activity
+    // log, sent under the same "Include my setup" consent as the config.
+    const hasDiagnostics = typeof body.diagnostics === 'string' && body.diagnostics.length > 0;
+    const diagnosticsName = `diagnostics-${safeFilePart(machine)}.txt`;
     const replyEmail = typeof body.reply_email === 'string' ? body.reply_email.trim() : '';
 
     // Header first, message second. The identifying details are the thing you
@@ -85,6 +89,7 @@ async function handleRequest(request) {
       `Version:  ${version}`,
       `Reply to: ${replyEmail || 'not provided'}`,
       `Config:   ${hasConfig ? `attached as ${attachmentName}` : 'not included'}`,
+      `Diagnostics: ${hasDiagnostics ? `attached as ${diagnosticsName}` : 'not included'}`,
       '',
       '────────────────────────────',
       '',
@@ -108,12 +113,14 @@ async function handleRequest(request) {
 
     // Attached rather than inlined so it can be saved straight to disk and fed
     // back through the app's own config import.
+    const attachments = [];
     if (hasConfig) {
-      payload.attachments = [{
-        filename: attachmentName,
-        content: base64Utf8(body.config),
-      }];
+      attachments.push({ filename: attachmentName, content: base64Utf8(body.config) });
     }
+    if (hasDiagnostics) {
+      attachments.push({ filename: diagnosticsName, content: base64Utf8(body.diagnostics) });
+    }
+    if (attachments.length) payload.attachments = attachments;
 
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',

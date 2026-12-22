@@ -1673,10 +1673,6 @@ function attachHotkeyRecorder(input, recordBtn, statusEl, onRecorded) {
 
 const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-document.getElementById('close-diag-btn')?.addEventListener('click', () => {
-  invoke('save_close_diagnostics').catch((e) => alert(`Could not save diagnostics: ${e}`));
-});
-
 async function renderCloseTable() {
   const table = document.getElementById('close-table');
   if (!table) return;
@@ -3088,7 +3084,7 @@ document.getElementById('feedback-btn').addEventListener('click', async () => {
           <input type="checkbox" id="fb-include-config" />
           <span>
             <strong>Include my setup for troubleshooting</strong>
-            <span class="fb-consent-note">Sends your groups, items and settings so we can reproduce the problem. No license key, and no list of your installed software.</span>
+            <span class="fb-consent-note">Sends your groups, items and settings, your system version and screens, the programs open right now (not their window titles) and a log of what TakeOff did since it started, so we can reproduce the problem. No license key, and no list of your installed software.</span>
           </span>
         </label>
         ${safeMachine ? `<p class="fb-machine">Sent with this message: <code>${safeMachine}</code></p>` : ''}

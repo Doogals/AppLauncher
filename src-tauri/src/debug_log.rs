@@ -1,8 +1,28 @@
+#[cfg(debug_assertions)]
 use std::io::Write;
 
-/// Appends a timestamped line to %TEMP%\applauncher-debug.log.
-/// Compiled to a no-op in release builds.
+/// Lines kept in memory for feedback reports: release builds write no log
+/// file, so this is the only record of what happened on a user's PC. Nothing
+/// leaves the machine unless the user ticks "Include my setup" in Feedback.
+/// Messages must never contain window titles or page contents — group names
+/// and item paths are fine, as the attached config holds them anyway.
+const RECENT_MAX: usize = 300;
+static RECENT: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// The most recent log lines of this run, oldest first.
+pub fn recent_lines() -> Vec<String> {
+    RECENT.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+}
+
+/// Appends a timestamped line to %TEMP%\applauncher-debug.log (debug builds
+/// only) and to the in-memory buffer for feedback reports (all builds).
 pub fn write_debug_log(msg: &str) {
+    {
+        let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        if recent.len() >= RECENT_MAX { recent.pop_front(); }
+        recent.push_back(format!("[{}] {}", local_time(), msg));
+    }
     #[cfg(debug_assertions)]
     {
         let path = std::env::temp_dir().join("applauncher-debug.log");
@@ -14,9 +34,6 @@ pub fn write_debug_log(msg: &str) {
             let _ = writeln!(file, "[{}] {}", local_time(), msg);
         }
     }
-    // Release build: intentionally empty — zero overhead
-    #[cfg(not(debug_assertions))]
-    let _ = msg;
 }
 
 /// Truncates the log file.

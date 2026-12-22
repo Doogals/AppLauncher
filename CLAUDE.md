@@ -83,9 +83,14 @@ process, so iteration order differs every run. This was the single biggest cause
 of "window placement works sometimes" — window enumeration returns a Z-ordered
 `Vec` and must stay that way.
 
-**`debug_log::write_debug_log` is a no-op in release builds.** Field reports
-therefore carry no diagnostics. Worth remembering before asking a customer for a
-log that cannot exist.
+**Release builds write no log file**, but `write_debug_log` also keeps the
+last 300 lines in memory. Feedback with "Include my setup" ticked attaches
+`diagnostics.rs::report` as `diagnostics-<machine>.txt`: OS build, monitors and
+scaling, virtual desktops, elevation, every group item's close-button matching
+against the open windows, and that log. **Never put a window title or page
+content in a log message** — it now leaves the machine. Group names and item
+paths are fine; the attached config holds them anyway. A dev build serves the
+same report at `GET /diagnostics`. Feedback from before 0.6.9 has none of this.
 
 ## Architecture
 
@@ -305,6 +310,14 @@ disabled; use a dashed outline). `AppConfig.dark_mode` is the saved setting;
 `localStorage.theme` is just a copy so pages don't flash on open. A new window
 needs the inline `<head>` script, `theme.css`, `theme.js`, and
 `.background_color(window_background(&app))`, whose values must match `--bg`.
+
+## Christmas logo (`season.rs`)
+
+1 Dec – 6 Jan the tray icon, widget logo and window icons wear a Santa hat
+(`*-xmas.png` in `src/` and `src-tauri/icons/`), re-checked hourly because
+TakeOff runs for weeks. The taskbar/Start menu/shortcut icon comes from the exe
+and can't change. The widget picks the light or dark hat logo by widget colour,
+like the normal logo.
 
 ## Capture Current (`capture.rs`, `src/capture.html`)
 

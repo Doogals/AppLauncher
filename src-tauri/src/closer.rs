@@ -154,13 +154,12 @@ pub fn open_groups(groups: &[Group], preferred_browser: Option<&str>) -> Vec<Str
 
 /// A plain-text report of why each group's Close button is or isn't showing:
 /// every item, how it is matched and which open windows matched it, then every
-/// open window with what TakeOff can read about it. The debug log does not
-/// exist in release builds, so this is the only way to see this on a user's PC.
-/// Stays on the user's machine; nothing is sent.
+/// open window's exe and Store id. Attached to feedback when the user ticks
+/// "Include my setup". Never includes window titles.
 pub fn diagnostics(groups: &[Group], preferred_browser: Option<&str>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
-    let _ = writeln!(out, "TakeOff {} close diagnostics\n", env!("CARGO_PKG_VERSION"));
+    
     #[cfg(target_os = "windows")]
     {
         let all = app_windows(&[]);
@@ -208,7 +207,9 @@ pub fn diagnostics(groups: &[Group], preferred_browser: Option<&str>) -> String 
             let aumid = crate::launcher::aumid_for_hwnd(w.hwnd).unwrap_or_else(|| "-".into());
             let _ = writeln!(out, "  {:#x} pid {}  exe: {}", w.hwnd, w.pid,
                 if w.exe_path.is_empty() { "(unreadable)" } else { &w.exe_path });
-            let _ = writeln!(out, "      store id: {aumid}   title: {}", w.title);
+            // No window title: on a work PC those are email subjects and
+            // document names. The exe and Store id are enough to match.
+            let _ = writeln!(out, "      store id: {aumid}");
         }
     }
     #[cfg(not(target_os = "windows"))]
