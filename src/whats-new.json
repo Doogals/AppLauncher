@@ -24,6 +24,18 @@
     ]
   },
 
+  "0.6.10": {
+    "title": "What's New in TakeOff 0.6.10",
+    "sections": [
+      {
+        "heading": "Signed by Tonic Technologies",
+        "items": [
+          "The TakeOff app itself now carries Tonic Technologies' digital signature, not just its installer. Windows 11's Smart App Control could block earlier versions with \"we could not verify its publisher\"; this version shows who made it."
+        ]
+      }
+    ]
+  },
+
   "0.6.9": {
     "title": "What's New in TakeOff 0.6.9",
     "sections": [

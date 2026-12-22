@@ -41,6 +41,20 @@ body both read it. `release.ps1` **throws** if the version has no entry. This
 replaced a hardcoded here-string that silently went stale: 0.6.3 and 0.6.4 both
 shipped to GitHub carrying 0.6.2's notes because nothing read it back.
 
+**Both the exe and the MSI must be Authenticode-signed.** Smart App Control
+checks the INSTALLED `applauncher.exe`; signing an MSI does not sign the files
+inside it. Up to 0.6.9 only the MSI was signed and SAC blocked the app ("could
+not verify its publisher"). The exe can't be signed after `cargo build`: while
+bundling, Tauri patches the installer type (`__TAURI_BUNDLE_TYPE_VAR_MSI`, read
+by the updater) into the exe, which breaks a signature (HashMismatch), and then
+puts the unpatched exe back in `target\release`. So `release.ps1` passes a
+`bundle.windows.signCommand` via `--config` that calls
+`scripts/sign-for-tauri.ps1`, which signs only `applauncher.exe` after the
+patch. The release then unpacks the signed MSI and refuses to continue unless
+every exe/dll inside is Valid. Two eSigner signatures per release. Shared
+signing helpers are in `scripts/codesign.ps1`. `release.ps1 -NoPublish` builds
+and signs everything and stops before committing or publishing.
+
 **Signing credentials are already stored** DPAPI-encrypted at
 `%USERPROFILE%\.takeoff\signing.cred`, so a release is one unattended command.
 `-VerifySigningSetup` checks the setup without building. Authenticode signing
